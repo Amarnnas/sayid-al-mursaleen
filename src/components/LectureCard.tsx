@@ -3,9 +3,11 @@
 import React, { useState } from 'react';
 import { Lecture } from '../lib/types';
 import { Play, User, Calendar, Download, Loader2, Music } from 'lucide-react';
+import { Pause } from 'lucide-react';
 import { getYouTubeThumbnail, incrementLectureDownloads } from '../lib/firebase/db';
 import Link from 'next/link';
 import Toast from './Toast';
+import { useAudioPlayer } from './AudioPlayerProvider';
 
 interface LectureCardProps {
   lecture: Lecture;
@@ -13,6 +15,7 @@ interface LectureCardProps {
 }
 
 export default function LectureCard({ lecture, categoryNames }: LectureCardProps) {
+  const player = useAudioPlayer();
   const [downloading, setDownloading] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
@@ -27,6 +30,8 @@ export default function LectureCard({ lecture, categoryNames }: LectureCardProps
 
   const targetHref = `/l/${lecture.shortSlug || lecture.slug || lecture.id}`;
   const downloadSource = lecture.archiveUrl || lecture.mp3Url || '';
+  const audioPrimary = lecture.r2Url || lecture.audioUrl || lecture.mp3Url || '';
+  const audioBackup = lecture.archiveUrl || '';
 
   const handleDownload = async (e: React.MouseEvent) => {
     e.preventDefault();
@@ -142,6 +147,12 @@ export default function LectureCard({ lecture, categoryNames }: LectureCardProps
       {/* Direct Media Download Button */}
       {downloadSource && (
         <div className="px-5 pb-5 pt-1 border-t border-zinc-50 dark:border-zinc-800/20 shrink-0">
+          {audioPrimary && <button
+            type="button"
+            onClick={() => player.toggle({ id: lecture.id, title: lecture.title, sheikh: lecture.sheikh, primaryUrl: audioPrimary, backupUrl: audioBackup && audioBackup !== audioPrimary ? audioBackup : undefined })}
+            className="mb-2 flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-600/30 py-2.5 text-xs font-bold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/30"
+            aria-label={`${player.activeId === lecture.id && player.isPlaying ? 'إيقاف' : 'تشغيل'} ${lecture.title}`}
+          >{player.activeId === lecture.id && player.isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}<span>{player.activeId === lecture.id && player.isPlaying ? 'إيقاف مؤقت' : 'تشغيل صوتي'}</span></button>}
           <button
             onClick={handleDownload}
             disabled={downloading}

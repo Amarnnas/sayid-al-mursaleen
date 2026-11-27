@@ -1,11 +1,13 @@
-// Wrangler configuration for the Internet Archive upload proxy Worker.
-// Deploy: `npx wrangler deploy`   |   Local dev: `npx wrangler dev`
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "saed-ia-upload-worker",
+  "name": "sayid-al-mursaleen-media",
   "main": "src/index.ts",
-  "compatibility_date": "2026-08-01",
-  "observability": {
-    "enabled": true
-  }
+  "compatibility_date": "2026-11-27",
+  "observability": { "enabled": true },
+  "r2_buckets": [
+    { "binding": "MEDIA", "bucket_name": "sayid-al-mursaleen-media" }
+  ],
+  "d1_databases": [
+    { "binding": "D1", "database_name": "sayid-al-mursaleen", "database_id": "REPLACE_WITH_DATABASE_ID", "migrations_dir": "../migrations" }
+  ]
 }

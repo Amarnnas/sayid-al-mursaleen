@@ -36,6 +36,7 @@ import {
   uploadFileToArchive
 } from '../../lib/archiveUpload';
 import { auth } from '../../lib/firebase/config';
+import { uploadAudioToR2 } from '../../lib/r2Upload';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import Toast from '../../components/Toast';
 import AccessibilityWidget from '../../components/AccessibilityWidget';
@@ -728,7 +729,8 @@ export default function AdminDashboard() {
 
   const handleStartArchiveUpload = async () => {
     if (!uploadFile || uploading) return;
-    if (!getArchiveUploadEndpoint()) {
+    const useR2 = uploadFile.type.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|oga|opus|aac|flac)$/i.test(uploadFile.name);
+    if (useR2 && !process.env.NEXT_PUBLIC_MEDIA_WORKER_URL && !getArchiveUploadEndpoint()) {
       setErrorMsg("خدمة رفع الأرشيف غير مهيأة. أضف NEXT_PUBLIC_IA_UPLOAD_URL في إعدادات النشر.");
       return;
     }
@@ -738,13 +740,19 @@ export default function AdminDashboard() {
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     try {
-      const result = await uploadFileToArchive(uploadFile, {
-        title: newLec.title.trim() || uploadFile.name,
-        signal: controller.signal,
-        onProgress: setUploadProgress
-      });
-      setNewLec(prev => ({ ...prev, archiveUrl: result.url }));
-      setSuccessMsg("تم رفع الملف بنجاح إلى أرشيف الإنترنت!");
+      if (useR2 && process.env.NEXT_PUBLIC_MEDIA_WORKER_URL) {
+        const result = await uploadAudioToR2(uploadFile, setUploadProgress, controller.signal);
+        setNewLec(prev => ({ ...prev, mp3Url: result.url }));
+        setSuccessMsg("تم رفع الملف الصوتي إلى التخزين السحابي بنجاح!");
+      } else {
+        const result = await uploadFileToArchive(uploadFile, {
+          title: newLec.title.trim() || uploadFile.name,
+          signal: controller.signal,
+          onProgress: setUploadProgress
+        });
+        setNewLec(prev => ({ ...prev, archiveUrl: result.url }));
+        setSuccessMsg("تم رفع الملف بنجاح إلى أرشيف الإنترنت!");
+      }
     } catch (e: unknown) {
       if (e instanceof DOMException && e.name === 'AbortError') {
         setErrorMsg("تم إلغاء عملية الرفع.");

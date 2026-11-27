@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sayid-al-mursaleen",
+  "main": ".cloudflare/worker.js",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "assets": { "directory": ".cloudflare/assets", "binding": "ASSETS" },
+  "d1_databases": [{ "binding": "DB", "database_name": "sayid-al-mursaleen", "database_id": "REPLACE_WITH_DATABASE_ID", "migrations_dir": "migrations" }],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "sayid-al-mursaleen-media" }, { "binding": "MEDIA_PREVIEW", "bucket_name": "sayid-al-mursaleen-media-preview" }],
+  "vars": { "APP_ENV": "production" }
+}
