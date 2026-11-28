@@ -39,6 +39,7 @@ export interface GeneralSettings {
   logoUrl: string;
   description: string;
   contactPhone: string;
+  residentImamName?: string;
   contactEmail?: string;
   whatsappLink: string;
   facebookLink: string;

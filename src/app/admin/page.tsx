@@ -119,6 +119,7 @@ export default function AdminDashboard() {
   // --- Settings States ---
   const [general, setGeneral] = useState<GeneralSettings | null>(null);
   const [prayer, setPrayer] = useState<PrayerSettings | null>(null);
+  const defaultSheikhName = general?.residentImamName?.trim() || 'خطيب المسجد';
   
   // --- Lists States ---
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
@@ -130,7 +131,7 @@ export default function AdminDashboard() {
   const [newAnn, setNewAnn] = useState({ title: '', content: '', imageUrl: '' });
   const [newLec, setNewLec] = useState({
     title: '',
-    sheikh: 'خطيب المسجد',
+    sheikh: defaultSheikhName,
     youtubeUrl: '',
     archiveUrl: '',
     description: '',
@@ -147,6 +148,7 @@ export default function AdminDashboard() {
 
   // --- Editing states ---
   const [editingLectureId, setEditingLectureId] = useState<string | null>(null);
+  const previousDefaultSheikhName = useRef(defaultSheikhName);
 
   // --- R2 audio upload states ---
   const [uploadFile, setUploadFile] = useState<File | null>(null);
@@ -229,6 +231,17 @@ export default function AdminDashboard() {
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const previousDefault = previousDefaultSheikhName.current;
+    previousDefaultSheikhName.current = defaultSheikhName;
+    if (editingLectureId) return;
+    setNewLec(prev => (
+      !prev.sheikh || prev.sheikh === previousDefault || prev.sheikh === 'خطيب المسجد'
+        ? { ...prev, sheikh: defaultSheikhName }
+        : prev
+    ));
+  }, [defaultSheikhName, editingLectureId]);
 
   // Fetch DB data on logged in
   useEffect(() => {
@@ -830,7 +843,7 @@ export default function AdminDashboard() {
 
       setNewLec({
         title: '',
-        sheikh: 'خطيب المسجد',
+        sheikh: defaultSheikhName,
         youtubeUrl: '',
         archiveUrl: '',
         description: '',
@@ -876,7 +889,7 @@ export default function AdminDashboard() {
     setEditingLectureId(null);
     setNewLec({
       title: '',
-      sheikh: 'خطيب المسجد',
+      sheikh: defaultSheikhName,
       youtubeUrl: '',
       archiveUrl: '',
       description: '',
@@ -1305,6 +1318,18 @@ export default function AdminDashboard() {
                     className="w-full rounded-xl border border-zinc-200 px-4 py-3 text-sm focus:border-emerald-600 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950"
                     required
                   />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-2 dark:text-zinc-400">اسم الإمام الراتب</label>
+                  <input
+                    type="text"
+                    value={general.residentImamName || ''}
+                    onChange={e => setGeneral({ ...general, residentImamName: e.target.value })}
+                    placeholder="اكتب اسم الإمام الراتب"
+                    className="w-full rounded-xl border border-zinc-200 px-4 py-3 text-sm focus:border-emerald-600 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950"
+                  />
+                  <p className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">يظهر تلقائياً كاسم الشيخ عند إضافة مادة جديدة، ويمكن تعديله لكل مادة.</p>
                 </div>
 
                 <div>

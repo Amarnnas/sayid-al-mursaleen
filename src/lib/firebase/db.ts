@@ -109,6 +109,7 @@ const defaultGeneralSettings: GeneralSettings = {
   logoUrl: "/logo.png",
   description: "الموقع الرسمي لمسجد سيد المرسلين. نسعى لتقديم الخدمات الدينية والثقافية، وإقامة شعائر الصلوات الخمس والجمعة، ونشر تعاليم الإسلام السمحة.",
   contactPhone: "+201000000000",
+  residentImamName: "",
   contactEmail: "",
   whatsappLink: "https://wa.me/33700000000", // placeholder or real link
   facebookLink: "https://facebook.com",
