@@ -5,6 +5,7 @@ const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 const PASSWORD_ITERATIONS = 600_000;
 const MAX_PBKDF2_ITERATIONS_PER_CALL = 100_000;
 const PASSWORD_ALGORITHM = 'pbkdf2-sha256-chain-v1';
+const R2_PRESIGNED_URL_TTL_SECONDS = 60 * 60;
 const AUDIO_CONTENT_TYPES: Record<string, string> = {
   mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg',
   oga: 'audio/ogg', opus: 'audio/opus', aac: 'audio/aac', flac: 'audio/flac',
@@ -97,7 +98,7 @@ async function presignR2Put(env: Env, key: string, contentType: string): Promise
   const credential = `${env.R2_ACCESS_KEY_ID}/${scope}`;
   const query = new URLSearchParams({
     'X-Amz-Algorithm': 'AWS4-HMAC-SHA256', 'X-Amz-Credential': credential,
-    'X-Amz-Date': amzDate, 'X-Amz-Expires': '300', 'X-Amz-SignedHeaders': 'content-type;host',
+    'X-Amz-Date': amzDate, 'X-Amz-Expires': String(R2_PRESIGNED_URL_TTL_SECONDS), 'X-Amz-SignedHeaders': 'content-type;host',
   });
   // SigV4 sorts by the encoded key and value; sorting URLSearchParams entries
   // before encoding can produce a different canonical query string.
@@ -609,7 +610,7 @@ export async function handleD1Api(request: Request, env: Env): Promise<Response>
       const publicUrl = env.R2_PUBLIC_BASE_URL
         ? `${env.R2_PUBLIC_BASE_URL.replace(/\/$/, '')}/${key}`
         : `${url.origin}/media/${key}`;
-      return json({ ok: true, key, uploadUrl, publicUrl, expiresIn: 300 });
+      return json({ ok: true, key, uploadUrl, publicUrl, expiresIn: R2_PRESIGNED_URL_TTL_SECONDS });
     } catch (cause) {
       console.error('D1-authorized R2 presign failed', String(cause));
       return error('تعذر تجهيز رفع الملف إلى التخزين السحابي.', 503);
