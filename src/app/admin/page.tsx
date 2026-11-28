@@ -30,10 +30,8 @@ import {
 } from '../../lib/firebase/db';
 import { GeneralSettings, PrayerSettings, Announcement, Lecture, Admin, Category } from '../../lib/types';
 import {
-  getArchiveUploadEndpoint,
-  isAllowedMediaFileName,
   formatBytes,
-  uploadFileToArchive
+  getFileExtension
 } from '../../lib/archiveUpload';
 import { auth } from '../../lib/firebase/config';
 import { uploadAudioToR2 } from '../../lib/r2Upload';
@@ -150,7 +148,7 @@ export default function AdminDashboard() {
   // --- Editing states ---
   const [editingLectureId, setEditingLectureId] = useState<string | null>(null);
 
-  // --- Archive (IAS3) file upload states ---
+  // --- R2 audio upload states ---
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -704,34 +702,33 @@ export default function AdminDashboard() {
     }
   };
 
-  // --- Archive file selection & upload (IAS3 via Worker) ---
-  const handleSelectArchiveFile = (file: File | null) => {
+  // --- R2 audio file selection & upload ---
+  const handleSelectR2File = (file: File | null) => {
     if (!file) return;
-    if (!isAllowedMediaFileName(file.name)) {
-      setErrorMsg("نوع الملف غير مدعوم. المسموح: mp3, m4a, wav, ogg, opus, aac, flac, mp4, webm, mov, mkv.");
+    const extension = getFileExtension(file.name);
+    if (!['mp3', 'm4a', 'wav', 'ogg', 'oga', 'opus', 'aac', 'flac'].includes(extension)) {
+      setErrorMsg("نوع الملف غير مدعوم. المسموح صوتياً: mp3, m4a, wav, ogg, opus, aac, flac.");
       return;
     }
     setUploadFile(file);
     setUploadProgress(0);
-    // Picking a new file replaces any previously uploaded archive source.
-    setNewLec(prev => ({ ...prev, archiveUrl: '' }));
+    setNewLec(prev => ({ ...prev, mp3Url: '' }));
   };
 
-  const handleRemoveArchiveFile = () => {
+  const handleRemoveR2File = () => {
     if (uploadAbortRef.current) {
       uploadAbortRef.current.abort();
     }
     setUploadFile(null);
     setUploading(false);
     setUploadProgress(0);
-    setNewLec(prev => ({ ...prev, archiveUrl: '' }));
+    setNewLec(prev => ({ ...prev, mp3Url: '' }));
   };
 
-  const handleStartArchiveUpload = async () => {
+  const handleStartR2Upload = async () => {
     if (!uploadFile || uploading) return;
-    const useR2 = uploadFile.type.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|oga|opus|aac|flac)$/i.test(uploadFile.name);
-    if (useR2 && !process.env.NEXT_PUBLIC_MEDIA_WORKER_URL && !getArchiveUploadEndpoint()) {
-      setErrorMsg("خدمة رفع الأرشيف غير مهيأة. أضف NEXT_PUBLIC_IA_UPLOAD_URL في إعدادات النشر.");
+    if (!process.env.NEXT_PUBLIC_MEDIA_WORKER_URL) {
+      setErrorMsg("خدمة رفع R2 غير مهيأة. أضف NEXT_PUBLIC_MEDIA_WORKER_URL في إعدادات النشر ثم أعد النشر.");
       return;
     }
     setUploading(true);
@@ -740,19 +737,9 @@ export default function AdminDashboard() {
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     try {
-      if (useR2 && process.env.NEXT_PUBLIC_MEDIA_WORKER_URL) {
-        const result = await uploadAudioToR2(uploadFile, setUploadProgress, controller.signal);
-        setNewLec(prev => ({ ...prev, mp3Url: result.url }));
-        setSuccessMsg("تم رفع الملف الصوتي إلى التخزين السحابي بنجاح!");
-      } else {
-        const result = await uploadFileToArchive(uploadFile, {
-          title: newLec.title.trim() || uploadFile.name,
-          signal: controller.signal,
-          onProgress: setUploadProgress
-        });
-        setNewLec(prev => ({ ...prev, archiveUrl: result.url }));
-        setSuccessMsg("تم رفع الملف بنجاح إلى أرشيف الإنترنت!");
-      }
+      const result = await uploadAudioToR2(uploadFile, setUploadProgress, controller.signal);
+      setNewLec(prev => ({ ...prev, mp3Url: result.url }));
+      setSuccessMsg("تم رفع الملف الصوتي إلى R2 وربط رابطه بالمحاضرة!");
     } catch (e: unknown) {
       if (e instanceof DOMException && e.name === 'AbortError') {
         setErrorMsg("تم إلغاء عملية الرفع.");
@@ -773,11 +760,11 @@ export default function AdminDashboard() {
   const handleAddLecture = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    const hasArchive = !!newLec.archiveUrl.trim();
+    const hasAudio = !!newLec.archiveUrl.trim() || !!newLec.mp3Url.trim();
     const hasYouTube = !!newLec.youtubeUrl;
 
-    if (!hasArchive && !hasYouTube) {
-      setErrorMsg("أضف ملف المحاضرة (صوت/فيديو) أو رابط يوتيوب احتياطي على الأقل.");
+    if (!hasAudio && !hasYouTube) {
+      setErrorMsg("ارفع ملفاً صوتياً إلى R2، أو أدخل رابطاً صوتياً/يوتيوب للمحاضرة.");
       return;
     }
 
@@ -1719,14 +1706,14 @@ export default function AdminDashboard() {
               </h4>
               
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* Archive Upload — primary media source */}
+                {/* R2 Upload — primary audio source */}
                 <div className="md:col-span-2">
                   <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 dark:text-zinc-400">
-                    ملف المحاضرة الصوتي/المرئي <span className="text-emerald-600">(المصدر الأساسي - يُرفع إلى أرشيف الإنترنت)</span>
+                    الملف الصوتي <span className="text-emerald-600">(يُرفع إلى Cloudflare R2)</span>
                   </label>
                   {!uploadFile ? (
                     <label
-                      htmlFor="archive-file-input"
+                      htmlFor="r2-file-input"
                       className={`flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed px-4 py-6 text-center transition-all ${
                         uploading
                           ? 'border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950 opacity-60'
@@ -1734,12 +1721,12 @@ export default function AdminDashboard() {
                       }`}
                     >
                       <input
-                        id="archive-file-input"
+                        id="r2-file-input"
                         type="file"
-                        accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.oga,.opus,.aac,.flac,.mp4,.webm,.mov,.mkv"
+                        accept="audio/*,.mp3,.m4a,.wav,.ogg,.oga,.opus,.aac,.flac"
                         disabled={uploading}
                         onChange={(e) => {
-                          handleSelectArchiveFile(e.target.files?.[0] || null);
+                          handleSelectR2File(e.target.files?.[0] || null);
                           e.target.value = '';
                         }}
                       />
@@ -1747,30 +1734,30 @@ export default function AdminDashboard() {
                         <Music className="w-5 h-5" />
                       </span>
                       <div>
-                        <p className="text-xs font-bold text-zinc-700 dark:text-zinc-300">اضغط لاختيار ملف فيديو أو صوت</p>
-                        <p className="text-[9px] text-zinc-400 mt-0.5">سيتم رفعه مباشرة إلى أرشيف الإنترنت (Internet Archive)</p>
+                        <p className="text-xs font-bold text-zinc-700 dark:text-zinc-300">اضغط لاختيار ملف صوتي</p>
+                        <p className="text-[9px] text-zinc-400 mt-0.5">سيُرفع الملف مباشرة إلى Cloudflare R2 ويُضاف رابطه تلقائياً</p>
                       </div>
                     </label>
                   ) : (
                     <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950 flex flex-col gap-2">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          <span className={`shrink-0 w-8 h-8 rounded-lg flex items-center justify-center ${newLec.archiveUrl ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400' : 'bg-zinc-200 text-zinc-500 dark:bg-zinc-800'}`}>
-                            {newLec.archiveUrl ? <CheckCircle2 className="w-4 h-4" /> : <Music className="w-4 h-4" />}
+                          <span className={`shrink-0 w-8 h-8 rounded-lg flex items-center justify-center ${newLec.mp3Url ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400' : 'bg-zinc-200 text-zinc-500 dark:bg-zinc-800'}`}>
+                            {newLec.mp3Url ? <CheckCircle2 className="w-4 h-4" /> : <Music className="w-4 h-4" />}
                           </span>
                           <div className="min-w-0">
                             <p className="text-[11px] font-bold text-zinc-800 dark:text-zinc-200 truncate" dir="ltr">{uploadFile.name}</p>
                             <p className="text-[9px] text-zinc-400">
                               {formatBytes(uploadFile.size)}
-                              {newLec.archiveUrl && ' • تم الرفع بنجاح ✓'}
+                              {newLec.mp3Url && ' • تم الرفع إلى R2 ✓'}
                             </p>
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {!newLec.archiveUrl && !uploading && (
+                          {!newLec.mp3Url && !uploading && (
                             <button
                               type="button"
-                              onClick={handleStartArchiveUpload}
+                              onClick={handleStartR2Upload}
                               className="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] px-3 py-1.5 rounded-xl transition-all"
                             >
                               <Plus className="w-3 h-3" />
@@ -1779,9 +1766,9 @@ export default function AdminDashboard() {
                           )}
                           <button
                             type="button"
-                            onClick={handleRemoveArchiveFile}
                             title={uploading ? 'إلغاء الرفع وإزالة الملف' : 'إزالة الملف'}
                             className="p-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 dark:bg-red-950/20 dark:text-red-400 transition-colors"
+                            onClick={handleRemoveR2File}
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
@@ -1811,7 +1798,7 @@ export default function AdminDashboard() {
                     </div>
                   )}
                   <span className="text-[9px] text-zinc-400 mt-1 block">
-                    الصوت: mp3, m4a, wav, ogg, opus, aac, flac — الفيديو: mp4, webm, mov, mkv
+                    الملفات الصوتية المدعومة: mp3, m4a, wav, ogg, opus, aac, flac (بحد أقصى 100 ميغابايت).
                   </span>
                 </div>
 
@@ -1894,7 +1881,7 @@ export default function AdminDashboard() {
                   <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 dark:text-zinc-400">رابط الصوت MP3 مباشر (اختياري)</label>
                   <input 
                     type="url" 
-                    placeholder="رابط مباشر من أرشيف الإنترنت أو غيره..."
+                    placeholder="رابط صوت مباشر (MP3 أو رابط R2)..."
                     value={newLec.mp3Url}
                     onChange={e => setNewLec({ ...newLec, mp3Url: e.target.value })}
                     className="w-full rounded-xl border border-zinc-200 px-4 py-2.5 text-xs focus:border-emerald-600 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950"
