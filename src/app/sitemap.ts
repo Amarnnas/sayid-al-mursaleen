@@ -1,5 +1,5 @@
 import { MetadataRoute } from 'next';
-import { getCategories, getLectures } from '../lib/firebase/db';
+import { getCategories, getLectures } from '../lib/d1/db';
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const baseUrl = 'https://sayid-al-mursaleen.vercel.app';

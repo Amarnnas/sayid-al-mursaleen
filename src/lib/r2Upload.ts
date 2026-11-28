@@ -1,5 +1,3 @@
-import { getIdToken } from 'firebase/auth';
-import { auth } from './firebase/config';
 import { getFileExtension } from './archiveUpload';
 
 const MAX_AUDIO_BYTES = 100 * 1024 * 1024;
@@ -11,18 +9,14 @@ const MIME_BY_EXTENSION: Record<string, string> = {
 export interface R2UploadResult { key: string; url: string; }
 
 export async function uploadAudioToR2(file: File, onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<R2UploadResult> {
-  const endpoint = (process.env.NEXT_PUBLIC_MEDIA_WORKER_URL || '').replace(/\/+$/, '');
-  if (!endpoint) throw new Error('خدمة التخزين السحابي غير مهيأة.');
   const extension = getFileExtension(file.name);
   const contentType = MIME_BY_EXTENSION[extension];
   if (!contentType || (file.type && !file.type.startsWith('audio/'))) throw new Error('امتداد الملف الصوتي غير مدعوم.');
   if (file.size <= 0 || file.size > MAX_AUDIO_BYTES) throw new Error('حجم الملف يجب ألا يتجاوز 100 ميغابايت.');
-  const user = auth.currentUser;
-  if (!user) throw new Error('سجّل الدخول بحساب مشرف قبل رفع الملف.');
-  const token = await getIdToken(user, true);
-  const response = await fetch(`${endpoint}/media/upload-url`, {
+  const response = await fetch('/api/d1/media/upload-url', {
     method: 'POST', signal,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ filename: file.name, contentType, size: file.size }),
   });
   const result = await response.json().catch(() => ({}));
@@ -40,6 +34,7 @@ export async function uploadAudioToR2(file: File, onProgress?: (percent: number)
   });
   const publicUrl = process.env.NEXT_PUBLIC_R2_MEDIA_BASE_URL
     ? `${process.env.NEXT_PUBLIC_R2_MEDIA_BASE_URL.replace(/\/$/, '')}/${result.key}`
-    : `${endpoint}/media/${result.key}`;
+    : result.publicUrl;
+  if (!publicUrl) throw new Error('لم يرجع Worker رابط تشغيل الملف.');
   return { key: result.key, url: publicUrl };
 }

@@ -14,6 +14,7 @@
  * - An optional shared UPLOAD_TOKEN gates the endpoint so it cannot be abused
  *   as a free upload relay to the IA account.
  */
+import { handleD1Api } from './d1Api';
 
 export interface Env {
   IA_ACCESS_KEY: string;
@@ -37,6 +38,7 @@ export interface Env {
   ADMIN_ID_TOKEN?: string;
   FIREBASE_PROJECT_ID?: string;
   FIREBASE_WEB_API_KEY?: string;
+  DB?: D1Database;
 }
 
 const S3_HOST = 's3.us.archive.org';
@@ -220,22 +222,6 @@ async function presignR2Put(env: Env, key: string, contentType: string): Promise
   return `https://${host}${path}?${canonicalQuery}&X-Amz-Signature=${signature}`;
 }
 
-async function isFirebaseAdminToken(token: string, env: Env): Promise<boolean> {
-  if (!env.FIREBASE_PROJECT_ID || !env.FIREBASE_WEB_API_KEY || !token) return false;
-  try {
-    const response = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(env.FIREBASE_WEB_API_KEY)}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken: token }),
-    });
-    if (!response.ok) return false;
-    const result = await response.json() as { users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }> };
-    const user = result.users?.[0];
-    if (!user?.localId || !user.email) return false;
-    const project = env.FIREBASE_PROJECT_ID;
-    const adminRecord = await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(project)}/databases/(default)/documents/admins/${encodeURIComponent(user.email.toLowerCase())}?key=${encodeURIComponent(env.FIREBASE_WEB_API_KEY)}`);
-    return adminRecord.ok;
-  } catch { return false; }
-}
-
 // ---------------------------------------------------------------------------
 // Request handler
 // ---------------------------------------------------------------------------
@@ -252,32 +238,8 @@ export default {
       return jsonResponse(request, env, { ok: true });
     }
 
-    // Browser-direct private upload authorization. The CMS admin must provide
-    // a trusted server-side authorization token in production.
-    if (url.pathname === '/media/upload-url' && request.method === 'POST') {
-      const supplied = request.headers.get('Authorization')?.replace(/^Bearer\s+/i, '') || '';
-      if (!(await isFirebaseAdminToken(supplied, env))) {
-        return jsonResponse(request, env, { ok: false, error: 'يلزم تسجيل الدخول بصلاحية مشرف.' }, 401);
-      }
-      let body: { filename?: string; contentType?: string; size?: number };
-      try { body = await request.json(); } catch { return jsonResponse(request, env, { ok: false, error: 'بيانات الطلب غير صالحة.' }, 400); }
-      const file = sanitizeFilename(body.filename || '');
-      const contentType = String(body.contentType || '').split(';')[0].trim().toLowerCase();
-      const size = Number(body.size);
-      if (!file || !isAudioExtension(file.slice(file.lastIndexOf('.') + 1)) || !/^audio\/[a-z0-9.+-]+$/.test(contentType)) {
-        return jsonResponse(request, env, { ok: false, error: 'يسمح برفع الملفات الصوتية المدعومة فقط.' }, 415);
-      }
-      if (!Number.isFinite(size) || size <= 0 || size > MAX_R2_UPLOAD_BYTES) {
-        return jsonResponse(request, env, { ok: false, error: 'حجم الملف يجب ألا يتجاوز 100 ميغابايت.' }, 413);
-      }
-      const key = `media/audio/${crypto.randomUUID()}-${file}`;
-      try {
-        const uploadUrl = await presignR2Put(env, key, contentType);
-        return jsonResponse(request, env, { ok: true, key, uploadUrl, expiresIn: 300, publicUrl: env.R2_PUBLIC_BASE_URL ? `${env.R2_PUBLIC_BASE_URL.replace(/\/$/, '')}/${key}` : null });
-      } catch (error) {
-        console.error('R2 presign failure', String(error));
-        return jsonResponse(request, env, { ok: false, error: 'تعذر تجهيز رفع الملف إلى التخزين السحابي.' }, 503);
-      }
+    if (url.pathname.startsWith('/d1/') || url.pathname === '/media/upload-url') {
+      return handleD1Api(request, env);
     }
 
     // Public R2 delivery streams from the bucket and honors byte ranges for seeking.
@@ -310,6 +272,12 @@ export default {
         headers.set('Content-Length', String(range.length));
       } else headers.set('Content-Length', String(object.size));
       return new Response(request.method === 'HEAD' ? null : object.body, { status: range ? 206 : 200, headers });
+    }
+
+    // Archive.org upload has been retired. New media must use the authenticated
+    // D1-issued R2 upload URL above.
+    if (url.pathname === '/upload' || url.pathname.startsWith('/upload/')) {
+      return jsonResponse(request, env, { ok: false, error: 'الرفع إلى الأرشيف متوقف. ارفع الملفات إلى R2 من لوحة الإدارة.' }, 410);
     }
 
     if (request.method !== 'PUT') {

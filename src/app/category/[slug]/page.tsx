@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { useParams } from 'next/navigation';
-import { getCategories, getLectures, getGeneralSettings } from '../../../lib/firebase/db';
+import { getCategories, getLectures, getGeneralSettings } from '../../../lib/d1/db';
 import { Category, Lecture, GeneralSettings } from '../../../lib/types';
 import { 
   ArrowRight, 

@@ -7,7 +7,7 @@ import {
   getAnnouncements, 
   getLectures,
   getCategories
-} from '../lib/firebase/db';
+} from '../lib/d1/db';
 import { GeneralSettings, PrayerSettings, Announcement, Lecture, Category } from '../lib/types';
 import PrayerTimesCard from '../components/PrayerTimesCard';
 import AnnouncementCard from '../components/AnnouncementCard';

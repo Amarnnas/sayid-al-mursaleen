@@ -19,15 +19,19 @@ import {
   getAdmins,
   addAdmin,
   deleteAdmin,
-  checkAdminEmail,
   updateAdminPassword,
+  d1Login,
+  d1Session,
+  d1Logout,
+  d1FirebaseLogin,
+  changeMyD1Password,
   isFirebaseConfigured,
   getCategories,
   addCategory,
   updateCategory,
   deleteCategory,
   generateSlug
-} from '../../lib/firebase/db';
+} from '../../lib/d1/db';
 import { GeneralSettings, PrayerSettings, Announcement, Lecture, Admin, Category } from '../../lib/types';
 import {
   formatBytes,
@@ -35,7 +39,7 @@ import {
 } from '../../lib/archiveUpload';
 import { auth } from '../../lib/firebase/config';
 import { uploadAudioToR2 } from '../../lib/r2Upload';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { GoogleAuthProvider, signInWithEmailAndPassword, signInWithPopup, signOut } from 'firebase/auth';
 import Toast from '../../components/Toast';
 import AccessibilityWidget from '../../components/AccessibilityWidget';
 import ThemeToggle from '../../components/ThemeToggle';
@@ -107,8 +111,9 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, errorMessage: st
 export default function AdminDashboard() {
   // --- Auth State ---
   const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [authChecking, setAuthChecking] = useState(true); // true until onAuthStateChanged fires once
+  const [authChecking, setAuthChecking] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false); // separate state for login button
+  const [passwordChangeRequired, setPasswordChangeRequired] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -143,8 +148,9 @@ export default function AdminDashboard() {
   });
   const [newCategory, setNewCategory] = useState({ name: '', slug: '', sortOrder: 999 });
   const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminUsername, setNewAdminUsername] = useState('');
   const [newAdminRole, setNewAdminRole] = useState<'super_admin' | 'admin'>('admin');
-  const [newAdminPassword, setNewAdminPassword] = useState('123456');
+  const [newAdminPassword, setNewAdminPassword] = useState('');
 
   // --- Editing states ---
   const [editingLectureId, setEditingLectureId] = useState<string | null>(null);
@@ -184,52 +190,25 @@ export default function AdminDashboard() {
 
 
 
-  // Firebase Auth State Listener - runs once on mount
+  // The D1 session cookie is the primary source of administrator identity.
   useEffect(() => {
-    if (!isFirebaseConfigured()) {
-      // Firebase not configured - show login form immediately, no mock auth
-      setAuthChecking(false);
-      return;
-    }
-
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (user && user.email) {
-        // Verify user is in admins collection
-        try {
-          const adminRecord = await checkAdminEmail(user.email);
-          if (adminRecord) {
-            setIsLoggedIn(true);
-            setCurrentAdminEmail(adminRecord.email);
-            setCurrentAdminRole(adminRecord.role);
-          } else {
-            // User is authenticated but not an admin - sign out
-            await signOut(auth);
-            setIsLoggedIn(false);
-            setLoginError('عذراً، هذا الحساب ليس مشرفاً مسجلاً في النظام.');
-          }
-        } catch (e) {
-          console.error('Error checking admin status:', e);
-          setIsLoggedIn(false);
-        }
-      } else {
-        setIsLoggedIn(false);
-        setCurrentAdminEmail('');
-        setCurrentAdminRole('admin');
+    let active = true;
+    d1Session().then(({ user }) => {
+      if (!active) return;
+      setIsLoggedIn(true);
+      setCurrentAdminEmail(user.email);
+      setCurrentAdminRole(user.role);
+      if (user.mustChangePassword) {
+        setPasswordChangeRequired(true);
+        setIsChangingPasswordModalOpen(true);
       }
-      setAuthChecking(false);
-    });
-
-    // Timeout protection: if onAuthStateChanged doesn't fire within 10s
-    const authTimeout = setTimeout(() => {
-      setAuthChecking(false);
-      console.warn('Firebase auth state check timed out after 10 seconds.');
-    }, LOGIN_TIMEOUT_MS);
-
-    return () => {
-      unsubscribe();
-      clearTimeout(authTimeout);
-    };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    }).catch(() => {
+      if (!active) return;
+      setIsLoggedIn(false);
+      setCurrentAdminEmail('');
+      setCurrentAdminRole('admin');
+    }).finally(() => { if (active) setAuthChecking(false); });
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -317,128 +296,69 @@ export default function AdminDashboard() {
     }
   }, [successMsg, errorMsg]);
 
-  // Handle Sign In - Firebase Auth with local Firestore-based password verification
+  const applyD1User = (user: { email: string; role: 'super_admin' | 'admin'; mustChangePassword?: boolean }) => {
+    setIsLoggedIn(true);
+    setCurrentAdminEmail(user.email);
+    setCurrentAdminRole(user.role);
+    if (user.mustChangePassword) {
+      setPasswordChangeRequired(true);
+      setIsChangingPasswordModalOpen(true);
+    }
+  };
+
+  // Primary sign-in uses the D1 account and password hash.
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
     setShowActivationConfirm(false);
-    
-    const email = username.trim();
-    if (!email || !password) {
-      setLoginError('يرجى ملء جميع الحقول.');
-      return;
-    }
-    
-    if (!isFirebaseConfigured()) {
-      setLoginError('Firebase غير مهيأ. يرجى التأكد من إعداد ملف .env.local بجميع متغيرات Firebase المطلوبة.');
-      return;
-    }
-    
+    if (!username.trim() || !password) return setLoginError('أدخل البريد الإلكتروني أو اسم المستخدم وكلمة المرور.');
     setIsLoggingIn(true);
     try {
-      // Check if email exists in Firestore admins collection
-      const adminRecord = await withTimeout(
-        checkAdminEmail(email),
-        LOGIN_TIMEOUT_MS,
-        "فشلت عملية التحقق من حساب المشرف بسبب انتهاء مهلة الاتصال بالخادم."
-      );
-      
-      if (!adminRecord) {
-        setLoginError('عذراً، هذا البريد الإلكتروني غير مسجل كمشرف في النظام.');
-        setIsLoggingIn(false);
-        return;
-      }
-      
-      // If a password is set in Firestore, verify it first
-      if (adminRecord.password && adminRecord.password !== password) {
-        setLoginError('كلمة المرور المدخلة غير صحيحة.');
-        setIsLoggingIn(false);
-        return;
-      }
-      
-      const { signInWithEmailAndPassword, createUserWithEmailAndPassword } = await import('firebase/auth');
-      
-      // If passwords match (or if it is a legacy admin without a password yet),
-      // we log them in in Firebase Auth using a fixed system-secret password.
-      try {
-        await withTimeout(
-          signInWithEmailAndPassword(auth, email, "MosqueAdminSecretPass2026!"),
-          LOGIN_TIMEOUT_MS,
-          "انتهت مهلة تسجيل الدخول. يرجى التحقق من اتصال الإنترنت."
-        );
-        
-        // If they logged in successfully and didn't have a password set in Firestore, save it now!
-        if (!adminRecord.password) {
-          await updateAdminPassword(email, password);
-        }
-        setSuccessMsg("تم تسجيل الدخول بنجاح!");
-      } catch (err: any) {
-        console.warn("Firebase Auth sign-in failed, checking auto-provisioning...", err.code);
-        if (err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential') {
-          // Auto-provision user in Firebase Auth using system password
-          try {
-            await withTimeout(
-              createUserWithEmailAndPassword(auth, email, "MosqueAdminSecretPass2026!"),
-              LOGIN_TIMEOUT_MS,
-              "انتهت مهلة تفعيل الحساب."
-            );
-            // Save entered password to Firestore
-            await updateAdminPassword(email, password);
-            setSuccessMsg("تم تفعيل حسابك وتسجيل الدخول بنجاح!");
-          } catch (createErr: any) {
-            console.error("Auto-provisioning failed:", createErr);
-            setLoginError('فشل تفعيل الحساب في نظام الحماية: ' + (createErr.message || 'خطأ غير معروف'));
-          }
-        } else {
-          setLoginError(err.message || 'فشل تسجيل الدخول. تأكد من صحة الحساب وكلمة المرور.');
-        }
-      }
+      const { user } = await withTimeout(d1Login(username.trim(), password), LOGIN_TIMEOUT_MS,
+        'انتهت مهلة التحقق من بيانات الدخول في D1.');
+      applyD1User(user);
+      setSuccessMsg('تم تسجيل الدخول بنجاح.');
     } catch (e: any) {
       console.error(e);
-      setLoginError(e.message || 'حدث خطأ غير متوقع أثناء الاتصال بالخادم.');
+      setLoginError(e.message || 'تعذر تسجيل الدخول إلى قاعدة D1.');
     } finally {
       setIsLoggingIn(false);
     }
   };
 
-  // Handle Google Login - Firebase only (no mock)
-  const handleGoogleLogin = async () => {
+  // Firebase/Google remains an optional identity provider; D1 still decides who is an admin.
+  const handleFirebaseEmailLogin = async () => {
     setLoginError('');
-    
-    if (!isFirebaseConfigured()) {
-      setLoginError('Firebase غير مهيأ. يرجى إعداد ملف .env.local أولاً.');
-      return;
-    }
-    
+    if (!isFirebaseConfigured()) return setLoginError('تسجيل Firebase الاختياري غير مهيأ.');
+    if (!username.includes('@') || !password) return setLoginError('أدخل بريد حساب Firebase وكلمة مروره.');
     setIsLoggingIn(true);
     try {
-      const { signInWithPopup, GoogleAuthProvider } = await import('firebase/auth');
+      const result = await withTimeout(signInWithEmailAndPassword(auth, username.trim(), password), LOGIN_TIMEOUT_MS,
+        'انتهت مهلة تسجيل الدخول عبر Firebase.');
+      const { user } = await d1FirebaseLogin(await result.user.getIdToken());
+      applyD1User(user);
+      setSuccessMsg('تم تسجيل الدخول عبر Firebase والتحقق من صلاحيتك في D1.');
+    } catch (e: any) {
+      setLoginError(e.message || 'تعذر تسجيل الدخول عبر Firebase.');
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setLoginError('');
+    if (!isFirebaseConfigured()) return setLoginError('تسجيل Firebase الاختياري غير مهيأ.');
+    setIsLoggingIn(true);
+    try {
       const provider = new GoogleAuthProvider();
-      
       const result = await withTimeout(
         signInWithPopup(auth, provider),
         LOGIN_TIMEOUT_MS,
         "انتهت مهلة تسجيل الدخول عبر Google. يرجى المحاولة مرة أخرى."
       );
       
-      const email = result.user?.email;
-      if (!email) {
-        throw new Error("تعذر الحصول على البريد الإلكتروني من حساب Google.");
-      }
-      
-      // Check if email exists in Firestore admins collection
-      const adminRecord = await withTimeout(
-        checkAdminEmail(email),
-        LOGIN_TIMEOUT_MS,
-        "انتهت مهلة التحقق من صلاحيات المشرف. يرجى المحاولة مرة أخرى."
-      );
-      
-      if (!adminRecord) {
-        await signOut(auth);
-        setLoginError('عذراً، هذا الحساب الإلكتروني ليس مشرفاً مسجلاً في النظام.');
-        return;
-      }
-      
+      const { user } = await d1FirebaseLogin(await result.user.getIdToken());
+      applyD1User(user);
       setSuccessMsg(`أهلاً بك، تم تسجيل الدخول بنجاح عبر Google!`);
     } catch (e: any) {
       console.error(e);
@@ -457,12 +377,13 @@ export default function AdminDashboard() {
   // Handle Sign Out
   const handleLogout = async () => {
     try {
-      await signOut(auth);
+      await d1Logout();
+      if (auth.currentUser) await signOut(auth);
     } catch (e) {
-      console.error("Firebase signOut failed:", e);
+      console.error("D1 logout failed:", e);
     }
-    // onAuthStateChanged will handle setting isLoggedIn to false
     setIsLoggedIn(false);
+    setPasswordChangeRequired(false);
     setCurrentAdminEmail('');
     setCurrentAdminRole('admin');
     setGeneral(null);
@@ -472,16 +393,17 @@ export default function AdminDashboard() {
   // Add new admin
   const handleAddAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newAdminEmail) {
-      setErrorMsg("يرجى إدخال البريد الإلكتروني للمشرف.");
+    if (!newAdminEmail || newAdminPassword.length < 12) {
+      setErrorMsg("أدخل البريد وكلمة مرور قوية من 12 خانة على الأقل.");
       return;
     }
     setLoading(true);
     try {
-      await addAdmin(newAdminEmail.trim(), newAdminRole, newAdminPassword);
+      await addAdmin(newAdminEmail.trim(), newAdminRole, newAdminPassword, newAdminUsername.trim() || undefined);
       setSuccessMsg("تم إضافة المشرف الجديد بنجاح!");
       setNewAdminEmail('');
-      setNewAdminPassword('123456');
+      setNewAdminUsername('');
+      setNewAdminPassword('');
       // Reload admins
       const updated = await getAdmins();
       setAdmins(updated);
@@ -495,9 +417,9 @@ export default function AdminDashboard() {
 
   // Save modified admin password
   const handleSaveAdminPassword = async (email: string) => {
-    const trimmedPass = editingAdminPassword.trim();
-    if (trimmedPass.length < 6) {
-      setErrorMsg("كلمة المرور يجب أن تكون من 6 أحرف/أرقام على الأقل.");
+    const trimmedPass = editingAdminPassword;
+    if (trimmedPass.length < 12) {
+      setErrorMsg("كلمة المرور يجب أن تكون من 12 خانة على الأقل.");
       return;
     }
     setLoading(true);
@@ -523,15 +445,15 @@ export default function AdminDashboard() {
     setMyPasswordError('');
     setMyPasswordSuccess('');
 
-    const newPass = myNewPassword.trim();
-    const confPass = myConfirmPassword.trim();
+    const newPass = myNewPassword;
+    const confPass = myConfirmPassword;
 
     if (!newPass) {
       setMyPasswordError("يرجى إدخال كلمة المرور الجديدة.");
       return;
     }
-    if (newPass.length < 6) {
-      setMyPasswordError("يجب أن تكون كلمة المرور من 6 خانات على الأقل.");
+    if (newPass.length < 12) {
+      setMyPasswordError("يجب أن تكون كلمة المرور الجديدة من 12 خانة على الأقل.");
       return;
     }
     if (newPass !== confPass) {
@@ -541,7 +463,8 @@ export default function AdminDashboard() {
 
     setIsSavingMyPassword(true);
     try {
-      await updateAdminPassword(currentAdminEmail, newPass);
+      await changeMyD1Password(newPass);
+      setPasswordChangeRequired(false);
       setMyPasswordSuccess("تم تغيير كلمة المرور الخاصة بك بنجاح!");
       setMyNewPassword('');
       setMyConfirmPassword('');
@@ -1018,19 +941,12 @@ export default function AdminDashboard() {
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">الرجاء تسجيل الدخول لتحديث مواقيت الصلاة والخطب والتعميمات</p>
           </div>
 
-          {!isFirebaseConfigured() && (
-            <div className="flex items-center gap-1.5 text-xs text-amber-700 bg-amber-50 dark:bg-amber-950/20 dark:text-amber-400 p-3 rounded-lg mb-4 border border-amber-200 dark:border-amber-800">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>تنبيه: Firebase غير مهيأ. يرجى إعداد ملف <code className="font-mono bg-amber-100 dark:bg-amber-900/30 px-1 rounded">.env.local</code> بمتغيرات Firebase المطلوبة.</span>
-            </div>
-          )}
-
           <form onSubmit={handleLogin} className="flex flex-col gap-4">
             <div>
-              <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 dark:text-zinc-400">البريد الإلكتروني للمشرف</label>
-              <input 
-                type="email" 
-                placeholder="your-email@example.com"
+              <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 dark:text-zinc-400">البريد الإلكتروني أو اسم المستخدم</label>
+              <input
+                type="text"
+                placeholder="ammar أو name@example.com"
                 value={username}
                 onChange={e => setUsername(e.target.value)}
                 className="w-full rounded-xl border border-zinc-200 px-4 py-3 text-sm focus:border-emerald-600 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:focus:border-emerald-500"
@@ -1076,33 +992,42 @@ export default function AdminDashboard() {
               )}
             </button>
 
-            <div className="relative my-2 flex py-1 items-center">
-              <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800"></div>
-              <span className="flex-shrink mx-3 text-[10px] font-bold text-zinc-400 uppercase">أو</span>
-              <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800"></div>
-            </div>
+            {isFirebaseConfigured() && (
+              <>
+                <div className="relative my-2 flex py-1 items-center">
+                  <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800"></div>
+                  <span className="flex-shrink mx-3 text-[10px] font-bold text-zinc-400 uppercase">دخول بديل مرتبط بـ D1</span>
+                  <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800"></div>
+                </div>
 
-            <button 
-              type="button"
-              onClick={handleGoogleLogin}
-              disabled={isLoggingIn}
-              className="w-full flex items-center justify-center gap-2.5 rounded-xl border border-zinc-200 bg-white py-3 text-sm font-semibold text-zinc-700 shadow-sm hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-900 transition-all active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
-            >
-              <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" width="24" height="24">
-                <g transform="matrix(1, 0, 0, 1, 0, 0)">
-                  <path d="M21.35,11.1H12v2.7h5.38c-0.24,1.28 -0.96,2.37 -2.04,3.1v2.58h3.3c1.93,-1.78 3.04,-4.4 3.04,-7.4C21.68,11.83 21.56,11.43 21.35,11.1z" fill="#4285F4" />
-                  <path d="M12,20.8c2.38,0 4.38,-0.78 5.84,-2.12l-3.3,-2.58c-0.91,0.61 -2.08,0.98 -3.3,0.98 -2.54,0 -4.69,-1.72 -5.46,-4.02H2.38v2.66C3.9,18.06 7.69,20.8 12,20.8z" fill="#34A853" />
-                  <path d="M6.54,13.06c-0.2,-0.61 -0.31,-1.25 -0.31,-1.9c0,-0.65 0.11,-1.29 0.31,-1.9V6.6H2.38C1.57,8.21 1.11,10.02 1.11,12c0,1.98 0.46,3.79 1.27,5.4L6.54,13.06z" fill="#FBBC05" />
-                  <path d="M12,6.12c1.29,0 2.45,0.44 3.36,1.31l2.52,-2.52C16.37,3.48 14.38,2.7 12,2.7c-4.31,0 -8.1,2.74 -9.62,6.13l4.16,3.23C7.31,7.84 9.46,6.12 12,6.12z" fill="#EA4335" />
-                </g>
-              </svg>
-              <span>الدخول باستخدام Google</span>
-            </button>
+                <button type="button" onClick={handleFirebaseEmailLogin} disabled={isLoggingIn}
+                  className="w-full rounded-xl border border-zinc-200 bg-white py-3 text-sm font-semibold text-zinc-700 shadow-sm hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-900 disabled:opacity-60">
+                  دخول اختياري بحساب Firebase وبريده
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleGoogleLogin}
+                  disabled={isLoggingIn}
+                  className="w-full flex items-center justify-center gap-2.5 rounded-xl border border-zinc-200 bg-white py-3 text-sm font-semibold text-zinc-700 shadow-sm hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-900 transition-all active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" width="24" height="24">
+                    <g transform="matrix(1, 0, 0, 1, 0, 0)">
+                      <path d="M21.35,11.1H12v2.7h5.38c-0.24,1.28 -0.96,2.37 -2.04,3.1v2.58h3.3c1.93,-1.78 3.04,-4.4 3.04,-7.4C21.68,11.83 21.56,11.43 21.35,11.1z" fill="#4285F4" />
+                      <path d="M12,20.8c2.38,0 4.38,-0.78 5.84,-2.12l-3.3,-2.58c-0.91,0.61 -2.08,0.98 -3.3,0.98 -2.54,0 -4.69,-1.72 -5.46,-4.02H2.38v2.66C3.9,18.06 7.69,20.8 12,20.8z" fill="#34A853" />
+                      <path d="M6.54,13.06c-0.2,-0.61 -0.31,-1.25 -0.31,-1.9c0,-0.65 0.11,-1.29 0.31,-1.9V6.6H2.38C1.57,8.21 1.11,10.02 1.11,12c0,1.98 0.46,3.79 1.27,5.4L6.54,13.06z" fill="#FBBC05" />
+                      <path d="M12,6.12c1.29,0 2.45,0.44 3.36,1.31l2.52,-2.52C16.37,3.48 14.38,2.7 12,2.7c-4.31,0 -8.1,2.74 -9.62,6.13l4.16,3.23C7.31,7.84 9.46,6.12 12,6.12z" fill="#EA4335" />
+                    </g>
+                  </svg>
+                  <span>دخول اختياري عبر Google</span>
+                </button>
+              </>
+            )}
           </form>
 
           {/* Firebase configuration info */}
           <div className="mt-6 pt-5 border-t border-zinc-100 dark:border-zinc-800/80 text-[10px] text-zinc-400 dark:text-zinc-500 text-center leading-relaxed">
-            <p>يتطلب تسجيل الدخول حساب Firebase مفعّل ومسجل كمشرف في النظام.</p>
+            <p>تُدار الحسابات والصلاحيات في D1. يمكن لحسابات Firebase المعتمدة في D1 استخدامها كخيار دخول إضافي.</p>
           </div>
         </div>
       </div>
@@ -2115,7 +2040,7 @@ export default function AdminDashboard() {
             <form onSubmit={handleAddCategory} className="bg-white dark:bg-zinc-900 border border-zinc-200/50 dark:border-zinc-800/50 rounded-3xl p-6 shadow-sm flex flex-col gap-4">
               <h4 className="font-bold text-sm text-zinc-800 dark:text-zinc-200">إضافة تصنيف جديد</h4>
               
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 dark:text-zinc-400">اسم التصنيف</label>
                   <input 
@@ -2290,14 +2215,27 @@ export default function AdminDashboard() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 dark:text-zinc-400">كلمة المرور الافتراضية</label>
+                  <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 dark:text-zinc-400">اسم المستخدم</label>
                   <input 
                     type="text" 
-                    placeholder="123456"
+                    placeholder="اختياري، مثل ammar"
+                    value={newAdminUsername}
+                    onChange={e => setNewAdminUsername(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-200 px-4 py-2.5 text-xs focus:border-emerald-600 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 dark:text-zinc-400">كلمة المرور المؤقتة</label>
+                  <input
+                    type="password"
+                    placeholder="12 خانة على الأقل"
                     value={newAdminPassword}
                     onChange={e => setNewAdminPassword(e.target.value)}
                     className="w-full rounded-xl border border-zinc-200 px-4 py-2.5 text-xs focus:border-emerald-600 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950"
                     required
+                    minLength={12}
+                    autoComplete="new-password"
                   />
                 </div>
 
@@ -2356,12 +2294,14 @@ export default function AdminDashboard() {
                         <div className="flex-1 flex flex-col sm:flex-row gap-3 w-full">
                           <div className="flex-1">
                             <span className="text-[10px] text-emerald-600 font-bold block mb-1">تعديل كلمة مرور المشرف: ({adm.email})</span>
-                            <input 
-                              type="text" 
+                            <input
+                              type="password"
                               value={editingAdminPassword}
                               onChange={e => setEditingAdminPassword(e.target.value)}
                               className="w-full rounded-xl border border-emerald-500 px-3 py-2 text-xs focus:outline-none dark:bg-zinc-950 dark:text-white"
-                              placeholder="كلمة المرور الجديدة (6 أحرف/أرقام على الأقل)"
+                              placeholder="كلمة المرور الجديدة (12 خانة على الأقل)"
+                              minLength={12}
+                              autoComplete="new-password"
                               required
                             />
                           </div>
@@ -2399,9 +2339,9 @@ export default function AdminDashboard() {
                               <span className="text-[10px] text-zinc-400 font-medium">
                                 الدور: {adm.role === 'super_admin' ? 'مشرف عام (Super Admin)' : 'مشرف (Admin)'}
                               </span>
-                              {currentAdminRole === 'super_admin' && (
-                                <span className="text-[10px] text-zinc-500 bg-zinc-100 dark:bg-zinc-800/80 px-2 py-0.5 rounded-lg border border-zinc-200/40 dark:border-zinc-700/40 font-mono">
-                                  كلمة المرور: <span className="font-bold text-emerald-600 dark:text-emerald-400">{adm.password || '123456'}</span>
+                              {adm.mustChangePassword && (
+                                <span className="text-[10px] text-amber-700 bg-amber-50 dark:bg-amber-950/30 dark:text-amber-400 px-2 py-0.5 rounded-lg">
+                                  يلزم تغيير كلمة المرور عند أول دخول
                                 </span>
                               )}
                             </div>
@@ -2412,7 +2352,7 @@ export default function AdminDashboard() {
                               <button
                                 onClick={() => {
                                   setEditingAdminEmail(adm.email);
-                                  setEditingAdminPassword(adm.password || '123456');
+                                  setEditingAdminPassword('');
                                 }}
                                 className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600 hover:bg-emerald-100 dark:bg-emerald-950/20 dark:text-emerald-400 transition-colors"
                                 title="تعديل كلمة المرور"
@@ -2452,6 +2392,7 @@ export default function AdminDashboard() {
         <div 
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in font-sans"
           onClick={() => {
+            if (passwordChangeRequired) return;
             setIsChangingPasswordModalOpen(false);
             setMyNewPassword('');
             setMyConfirmPassword('');
@@ -2463,26 +2404,28 @@ export default function AdminDashboard() {
             className="bg-white dark:bg-zinc-900 border border-zinc-200/50 dark:border-zinc-800/80 rounded-3xl p-6 shadow-2xl w-full max-w-md flex flex-col gap-4 relative"
             onClick={(e) => e.stopPropagation()}
           >
-            <button 
-              onClick={() => {
-                setIsChangingPasswordModalOpen(false);
-                setMyNewPassword('');
-                setMyConfirmPassword('');
-                setMyPasswordError('');
-                setMyPasswordSuccess('');
-              }}
-              className="absolute top-4 left-4 p-1.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-600 transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            {!passwordChangeRequired && (
+              <button
+                onClick={() => {
+                  setIsChangingPasswordModalOpen(false);
+                  setMyNewPassword('');
+                  setMyConfirmPassword('');
+                  setMyPasswordError('');
+                  setMyPasswordSuccess('');
+                }}
+                className="absolute top-4 left-4 p-1.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-600 transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
 
             <div className="flex items-center gap-2 pb-2 border-b border-zinc-100 dark:border-zinc-800">
               <div className="w-8 h-8 rounded-lg bg-emerald-600/10 dark:bg-emerald-500/10 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
                 <Key className="w-4 h-4" />
               </div>
               <div>
-                <h3 className="font-extrabold text-base text-zinc-900 dark:text-white leading-snug">تغيير كلمة المرور الخاصة بي</h3>
-                <p className="text-[10px] text-zinc-400 dark:text-zinc-500 font-medium">تغيير كلمة مرور المشرف الحالي: {currentAdminEmail}</p>
+                <h3 className="font-extrabold text-base text-zinc-900 dark:text-white leading-snug">{passwordChangeRequired ? 'غيّر كلمة المرور المؤقتة' : 'تغيير كلمة المرور الخاصة بي'}</h3>
+                <p className="text-[10px] text-zinc-400 dark:text-zinc-500 font-medium">حساب المشرف: {currentAdminEmail}</p>
               </div>
             </div>
 
@@ -2508,8 +2451,10 @@ export default function AdminDashboard() {
                   value={myNewPassword}
                   onChange={(e) => setMyNewPassword(e.target.value)}
                   className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 dark:bg-zinc-950 px-4 py-2.5 text-xs focus:border-emerald-600 focus:outline-none"
-                  placeholder="أدخل 6 أحرف/أرقام على الأقل"
+                  placeholder="أدخل 12 خانة على الأقل"
                   required
+                  minLength={12}
+                  autoComplete="new-password"
                 />
               </div>
 
@@ -2520,8 +2465,10 @@ export default function AdminDashboard() {
                   value={myConfirmPassword}
                   onChange={(e) => setMyConfirmPassword(e.target.value)}
                   className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 dark:bg-zinc-950 px-4 py-2.5 text-xs focus:border-emerald-600 focus:outline-none"
-                  placeholder="أعد إدخال كلمة المرور لتأكيدها"
+                  placeholder="أعد إدخال كلمة المرور الجديدة"
                   required
+                  minLength={12}
+                  autoComplete="new-password"
                 />
               </div>
 

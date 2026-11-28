@@ -1,7 +1,7 @@
 import { ImageResponse } from 'next/og'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { getLectureBySlugOrId, getYouTubeThumbnail } from '../../../lib/firebase/db'
+import { getLectureBySlugOrId, getYouTubeThumbnail } from '../../../lib/d1/db'
 
 export const alt = 'محاضرة من مسجد سيد المرسلين'
 export const size = { width: 1200, height: 630 }

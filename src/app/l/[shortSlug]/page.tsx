@@ -1,5 +1,5 @@
 import type { Metadata } from 'next'
-import { getLectureBySlugOrId, getLectures, getCategories, getGeneralSettings, getPrayerSettings, getYouTubeThumbnail } from '../../../lib/firebase/db'
+import { getLectureBySlugOrId, getLectures, getCategories, getGeneralSettings, getPrayerSettings, getYouTubeThumbnail } from '../../../lib/d1/db'
 import LectureDetailClient from '../../lectures/[slug]/client-page'
 
 type Props = {

@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import { Lecture } from '../lib/types';
 import { Play, User, Calendar, Download, Loader2, Music } from 'lucide-react';
 import { Pause } from 'lucide-react';
-import { getYouTubeThumbnail, incrementLectureDownloads } from '../lib/firebase/db';
+import { getYouTubeThumbnail, incrementLectureDownloads } from '../lib/d1/db';
 import Link from 'next/link';
 import Toast from './Toast';
 import { useAudioPlayer } from './AudioPlayerProvider';
