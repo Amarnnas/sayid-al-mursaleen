@@ -1,0 +1,595 @@
+import type { Env } from './index';
+
+const SESSION_COOKIE = 'sayid_session';
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
+const PASSWORD_ITERATIONS = 600_000;
+const encoder = new TextEncoder();
+
+type AuthUser = {
+  email: string;
+  username: string | null;
+  role: 'super_admin' | 'admin';
+  password_hash: string | null;
+  password_salt: string | null;
+  password_iterations: number | null;
+  password_algorithm: string | null;
+  must_change_password: number;
+  firebase_allowed: number;
+  created_at: number;
+};
+
+type SafeUser = {
+  email: string;
+  username: string | null;
+  role: 'super_admin' | 'admin';
+  mustChangePassword: boolean;
+  createdAt: number;
+};
+
+const generalDefaults = {
+  mosqueName: 'مسجد سيد المرسلين', logoUrl: '/logo.png',
+  description: 'الموقع الرسمي لمسجد سيد المرسلين. نسعى لتقديم الخدمات الدينية والثقافية، وإقامة شعائر الصلوات الخمس والجمعة، ونشر تعاليم الإسلام السمحة.',
+  contactPhone: '', residentImamName: '', contactEmail: '', whatsappLink: '',
+  facebookLink: '', youtubeChannel: '', liveStreamUrl: '', tiktokLink: '',
+};
+const prayerDefaults = {
+  calculationMethod: 'UmmAlQura', madhab: 'Shafi',
+  manualOffsets: { Fajr: 0, Shuruq: 0, Dhuhr: 0, Asr: 0, Maghrib: 0, Isha: 0 },
+  manualTimes: { Fajr: '04:15', Shuruq: '05:45', Dhuhr: '12:30', Asr: '16:00', Maghrib: '19:15', Isha: '20:45' },
+  useManualTimes: false, latitude: 30.0444, longitude: 31.2357,
+};
+
+function json(body: unknown, status = 200, headers?: HeadersInit): Response {
+  const output = new Headers(headers);
+  output.set('Content-Type', 'application/json; charset=utf-8');
+  output.set('Cache-Control', 'no-store');
+  return new Response(JSON.stringify(body), { status, headers: output });
+}
+
+function error(message: string, status: number): Response {
+  return json({ ok: false, error: message }, status);
+}
+
+async function readBody<T>(request: Request): Promise<T | null> {
+  try { return await request.json() as T; } catch { return null; }
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(value: string): Uint8Array {
+  if (!/^(?:[0-9a-f]{2})+$/i.test(value)) return new Uint8Array();
+  return Uint8Array.from(value.match(/.{2}/g) || [], (part) => parseInt(part, 16));
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))));
+}
+
+async function hmac(key: CryptoKey, value: string): Promise<ArrayBuffer> {
+  return crypto.subtle.sign('HMAC', key, encoder.encode(value));
+}
+
+async function presignR2Put(env: Env, key: string, contentType: string): Promise<string> {
+  if (!env.R2_ACCOUNT_ID || !env.R2_ACCESS_KEY_ID || !env.R2_SECRET_ACCESS_KEY || !env.R2_BUCKET_NAME) {
+    throw new Error('R2 S3 credentials are not configured');
+  }
+  const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '');
+  const date = amzDate.slice(0, 8);
+  const region = 'auto';
+  const service = 's3';
+  const host = `${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
+  const path = `/${env.R2_BUCKET_NAME}/${key.split('/').map(encodeURIComponent).join('/')}`;
+  const scope = `${date}/${region}/${service}/aws4_request`;
+  const credential = `${env.R2_ACCESS_KEY_ID}/${scope}`;
+  const query = new URLSearchParams({
+    'X-Amz-Algorithm': 'AWS4-HMAC-SHA256', 'X-Amz-Credential': credential,
+    'X-Amz-Date': amzDate, 'X-Amz-Expires': '300', 'X-Amz-SignedHeaders': 'content-type;host',
+  });
+  const canonicalQuery = [...query.entries()].sort(([a], [b]) => a.localeCompare(b))
+    .map(([keyName, value]) => `${encodeURIComponent(keyName)}=${encodeURIComponent(value)}`).join('&');
+  const canonicalHeaders = `content-type:${contentType.trim()}\nhost:${host}\n`;
+  const canonical = `PUT\n${path}\n${canonicalQuery}\n${canonicalHeaders}\ncontent-type;host\nUNSIGNED-PAYLOAD`;
+  const digest = bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(canonical))));
+  const stringToSign = `AWS4-HMAC-SHA256\n${amzDate}\n${scope}\n${digest}`;
+  const importKey = (secret: string) => crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  let signingKey = await importKey(`AWS4${env.R2_SECRET_ACCESS_KEY}`);
+  signingKey = await crypto.subtle.importKey('raw', await hmac(signingKey, date), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  signingKey = await crypto.subtle.importKey('raw', await hmac(signingKey, region), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  signingKey = await crypto.subtle.importKey('raw', await hmac(signingKey, service), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  signingKey = await crypto.subtle.importKey('raw', await hmac(signingKey, 'aws4_request'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signature = bytesToHex(new Uint8Array(await hmac(signingKey, stringToSign)));
+  return `https://${host}${path}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+}
+
+async function derivePasswordHash(password: string, saltHex: string, iterations: number): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: hexToBytes(saltHex).buffer as ArrayBuffer, iterations, hash: 'SHA-256' }, key, 256);
+  return bytesToHex(new Uint8Array(bits));
+}
+
+export async function makePasswordRecord(password: string) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const passwordSalt = bytesToHex(salt);
+  return {
+    password_hash: await derivePasswordHash(password, passwordSalt, PASSWORD_ITERATIONS),
+    password_salt: passwordSalt,
+    password_iterations: PASSWORD_ITERATIONS,
+    password_algorithm: 'pbkdf2-sha256',
+  };
+}
+
+async function verifyPassword(user: AuthUser, password: string): Promise<boolean> {
+  if (!user.password_hash || !user.password_salt || user.password_algorithm !== 'pbkdf2-sha256') {
+    await derivePasswordHash(password, '00000000000000000000000000000000', PASSWORD_ITERATIONS);
+    return false;
+  }
+  const candidate = await derivePasswordHash(password, user.password_salt, user.password_iterations || PASSWORD_ITERATIONS);
+  if (candidate.length !== user.password_hash.length) return false;
+  let difference = 0;
+  for (let i = 0; i < candidate.length; i++) difference |= candidate.charCodeAt(i) ^ user.password_hash.charCodeAt(i);
+  return difference === 0;
+}
+
+function safeUser(user: AuthUser): SafeUser {
+  return {
+    email: user.email,
+    username: user.username,
+    role: user.role,
+    mustChangePassword: Boolean(user.must_change_password),
+    createdAt: user.created_at,
+  };
+}
+
+function cookieValue(request: Request): string | null {
+  const raw = request.headers.get('Cookie') || '';
+  for (const item of raw.split(';')) {
+    const [name, ...rest] = item.trim().split('=');
+    if (name === SESSION_COOKIE) return rest.join('=') || null;
+  }
+  return null;
+}
+
+function sessionCookie(value: string, maxAge = SESSION_TTL_SECONDS): string {
+  return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+}
+
+async function currentUser(request: Request, env: Env): Promise<AuthUser | null> {
+  if (!env.DB) return null;
+  const token = cookieValue(request);
+  if (!token) return null;
+  const tokenHash = await sha256Hex(token);
+  const now = Math.floor(Date.now() / 1000);
+  return await env.DB.prepare(
+    `SELECT u.email,u.username,u.role,u.password_hash,u.password_salt,u.password_iterations,
+      u.password_algorithm,u.must_change_password,u.firebase_allowed,u.created_at
+     FROM auth_sessions s JOIN auth_users u ON u.email=s.email
+     WHERE s.token_hash=? AND s.expires_at>? LIMIT 1`
+  ).bind(tokenHash, now).first<AuthUser>();
+}
+
+async function issueSession(email: string, env: Env): Promise<{ token: string; cookie: string }> {
+  if (!env.DB) throw new Error('D1 غير متاح.');
+  const token = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const now = Math.floor(Date.now() / 1000);
+  const expiresAt = now + SESSION_TTL_SECONDS;
+  await env.DB.prepare('INSERT INTO auth_sessions(token_hash,email,expires_at,created_at) VALUES(?,?,?,?)')
+    .bind(await sha256Hex(token), email, expiresAt, now).run();
+  return { token, cookie: sessionCookie(token) };
+}
+
+async function requireUser(request: Request, env: Env): Promise<AuthUser | Response> {
+  const user = await currentUser(request, env);
+  if (!user) return error('سجّل الدخول بحساب مشرف من D1 أولاً.', 401);
+  if (user.must_change_password) return error('غيّر كلمة المرور المؤقتة أولاً.', 403);
+  return user;
+}
+
+async function requireSuperAdmin(request: Request, env: Env): Promise<AuthUser | Response> {
+  const user = await requireUser(request, env);
+  if (user instanceof Response) return user;
+  return user.role === 'super_admin' ? user : error('هذه العملية تتطلب صلاحية المشرف العام.', 403);
+}
+
+function isResponse(value: AuthUser | Response): value is Response {
+  return value instanceof Response;
+}
+
+async function validateFirebaseToken(token: string, env: Env) {
+  if (!env.FIREBASE_WEB_API_KEY) return null;
+  try {
+    const response = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(env.FIREBASE_WEB_API_KEY)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken: token }),
+    });
+    if (!response.ok) return null;
+    const result = await response.json() as { users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }> };
+    const found = result.users?.[0];
+    return found?.localId && found.email && found.emailVerified
+      ? { uid: found.localId, email: found.email.toLowerCase() }
+      : null;
+  } catch { return null; }
+}
+
+function normalizeEmail(value: unknown): string {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+function finiteNumber(value: unknown, fallback = 0): number {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function parsePayload<T>(payload: string, extra: Record<string, unknown> = {}): T {
+  return { ...(JSON.parse(payload) as Record<string, unknown>), ...extra } as T;
+}
+
+async function saveSetting(env: Env, id: string, payload: unknown) {
+  const now = Date.now();
+  await env.DB!.prepare(`INSERT INTO settings(id,payload,updated_at) VALUES(?,?,?)
+    ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at`)
+    .bind(id, JSON.stringify(payload), now).run();
+}
+
+async function readSetting(env: Env, id: string, fallback: unknown) {
+  const row = await env.DB!.prepare('SELECT payload FROM settings WHERE id=?').bind(id).first<{ payload: string }>();
+  return row ? JSON.parse(row.payload) : fallback;
+}
+
+async function listLectures(env: Env) {
+  const { results = [] } = await env.DB!.prepare('SELECT payload,views,downloads FROM lectures ORDER BY created_at DESC').all<{ payload: string; views: number; downloads: number }>();
+  return results.map((row) => parsePayload(row.payload, { views: row.views, downloads: row.downloads }));
+}
+
+function recordCreatedAt(record: Record<string, unknown>) {
+  return finiteNumber(record.createdAt, Date.now());
+}
+
+async function writeLecture(env: Env, id: string, record: Record<string, unknown>) {
+  const createdAt = recordCreatedAt(record);
+  await env.DB!.prepare(`INSERT INTO lectures(id,title,slug,short_slug,created_at,views,downloads,audio_key,archive_url,payload)
+    VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,slug=excluded.slug,
+      short_slug=excluded.short_slug,created_at=excluded.created_at,views=excluded.views,downloads=excluded.downloads,
+      audio_key=excluded.audio_key,archive_url=excluded.archive_url,payload=excluded.payload`)
+    .bind(id, String(record.title || ''), record.slug || null, record.shortSlug || null, createdAt,
+      finiteNumber(record.views), finiteNumber(record.downloads), record.audioKey || null,
+      record.archiveUrl || null, JSON.stringify({ ...record, id })).run();
+  if (record.shortSlug) {
+    await env.DB!.prepare(`INSERT INTO short_links(slug,lecture_id,created_at) VALUES(?,?,?)
+      ON CONFLICT(slug) DO UPDATE SET lecture_id=excluded.lecture_id,created_at=excluded.created_at`)
+      .bind(record.shortSlug, id, createdAt).run();
+  }
+}
+
+async function writeCategory(env: Env, id: string, record: Record<string, unknown>) {
+  await env.DB!.prepare(`INSERT INTO categories(id,name,slug,sort_order,created_at,payload) VALUES(?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET name=excluded.name,slug=excluded.slug,sort_order=excluded.sort_order,
+      created_at=excluded.created_at,payload=excluded.payload`)
+    .bind(id, String(record.name || ''), String(record.slug || ''), finiteNumber(record.sortOrder, 999),
+      recordCreatedAt(record), JSON.stringify({ ...record, id })).run();
+}
+
+async function writeAnnouncement(env: Env, id: string, record: Record<string, unknown>) {
+  await env.DB!.prepare(`INSERT INTO announcements(id,title,created_at,is_active,payload) VALUES(?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET title=excluded.title,created_at=excluded.created_at,
+      is_active=excluded.is_active,payload=excluded.payload`)
+    .bind(id, String(record.title || ''), recordCreatedAt(record), record.isActive === false ? 0 : 1,
+      JSON.stringify({ ...record, id })).run();
+}
+
+export async function handleD1Api(request: Request, env: Env): Promise<Response> {
+  if (!env.DB) return error('قاعدة D1 غير مربوطة بالـWorker.', 503);
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/^\/d1\/?/, '/');
+  const method = request.method.toUpperCase();
+
+  if (path === '/auth/me' && method === 'GET') {
+    const user = await currentUser(request, env);
+    return user ? json({ ok: true, user: safeUser(user) }) : error('لا توجد جلسة دخول.', 401);
+  }
+
+  if (path === '/auth/login' && method === 'POST') {
+    const body = await readBody<{ login?: string; email?: string; password?: string }>(request);
+    const login = String(body?.login || body?.email || '').trim().toLowerCase();
+    const password = typeof body?.password === 'string' ? body.password : '';
+    if (!login || !password) return error('أدخل البريد أو اسم المستخدم وكلمة المرور.', 400);
+    const now = Math.floor(Date.now() / 1000);
+    const attemptId = await sha256Hex(`${login}|${request.headers.get('CF-Connecting-IP') || 'unknown'}`);
+    const previousAttempts = await env.DB.prepare('SELECT attempts,reset_at FROM auth_attempts WHERE id=?').bind(attemptId).first<{ attempts: number; reset_at: number }>();
+    if (previousAttempts && previousAttempts.reset_at > now && previousAttempts.attempts >= 8) {
+      return error('محاولات كثيرة. انتظر 15 دقيقة ثم حاول مرة أخرى.', 429);
+    }
+    const user = await env.DB.prepare(`SELECT email,username,role,password_hash,password_salt,password_iterations,
+      password_algorithm,must_change_password,firebase_allowed,created_at FROM auth_users
+      WHERE lower(email)=? OR lower(username)=? LIMIT 1`).bind(login, login).first<AuthUser>();
+    const valid = user ? await verifyPassword(user, password) : await derivePasswordHash(password, '00000000000000000000000000000000', PASSWORD_ITERATIONS).then(() => false);
+    if (!user || !valid) {
+      await env.DB.prepare(`INSERT INTO auth_attempts(id,attempts,reset_at) VALUES(?,1,?)
+        ON CONFLICT(id) DO UPDATE SET attempts=CASE WHEN auth_attempts.reset_at<=? THEN 1 ELSE auth_attempts.attempts+1 END,
+        reset_at=CASE WHEN auth_attempts.reset_at<=? THEN excluded.reset_at ELSE auth_attempts.reset_at END`)
+        .bind(attemptId, now + 900, now, now).run();
+      return error('بيانات الدخول غير صحيحة.', 401);
+    }
+    await env.DB.prepare('DELETE FROM auth_attempts WHERE id=?').bind(attemptId).run();
+    const session = await issueSession(user.email, env);
+    return json({ ok: true, user: safeUser(user) }, 200, { 'Set-Cookie': session.cookie });
+  }
+
+  if (path === '/auth/logout' && method === 'POST') {
+    const token = cookieValue(request);
+    if (token) await env.DB.prepare('DELETE FROM auth_sessions WHERE token_hash=?').bind(await sha256Hex(token)).run();
+    return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie('', 0) });
+  }
+
+  if (path === '/auth/firebase' && method === 'POST') {
+    const body = await readBody<{ idToken?: string }>(request);
+    const identity = body?.idToken ? await validateFirebaseToken(body.idToken, env) : null;
+    if (!identity) return error('تعذر التحقق من حساب Firebase.', 401);
+    const user = await env.DB.prepare(`SELECT email,username,role,password_hash,password_salt,password_iterations,
+      password_algorithm,must_change_password,firebase_allowed,created_at FROM auth_users WHERE lower(email)=? LIMIT 1`)
+      .bind(identity.email).first<AuthUser>();
+    if (!user || !user.firebase_allowed) return error('حساب Firebase غير مربوط بمشرف مسجل في D1.', 403);
+    const session = await issueSession(user.email, env);
+    return json({ ok: true, user: safeUser(user) }, 200, { 'Set-Cookie': session.cookie });
+  }
+
+  if (path === '/auth/password' && method === 'PUT') {
+    const user = await currentUser(request, env);
+    if (!user) return error('سجّل الدخول بحساب مشرف من D1 أولاً.', 401);
+    const body = await readBody<{ password?: string }>(request);
+    const password = typeof body?.password === 'string' ? body.password : '';
+    if (password.length < 12) return error('استخدم كلمة مرور من 12 خانة على الأقل.', 400);
+    const record = await makePasswordRecord(password);
+    await env.DB.prepare(`UPDATE auth_users SET password_hash=?,password_salt=?,password_iterations=?,
+      password_algorithm=?,must_change_password=0,updated_at=? WHERE email=?`)
+      .bind(record.password_hash, record.password_salt, record.password_iterations, record.password_algorithm, Date.now(), user.email).run();
+    const activeToken = cookieValue(request);
+    if (activeToken) {
+      await env.DB.prepare('DELETE FROM auth_sessions WHERE email=? AND token_hash<>?')
+        .bind(user.email, await sha256Hex(activeToken)).run();
+    }
+    return json({ ok: true });
+  }
+
+  if (path === '/data/settings/general' || path === '/data/settings/prayer') {
+    const key = path.endsWith('general') ? 'general' : 'prayer';
+    if (method === 'GET') return json(await readSetting(env, key, key === 'general' ? generalDefaults : prayerDefaults));
+    if (method !== 'PUT') return error('الطريقة غير مدعومة.', 405);
+    const user = await requireUser(request, env);
+    if (isResponse(user)) return user;
+    const body = await readBody<Record<string, unknown>>(request);
+    if (!body || typeof body !== 'object') return error('البيانات غير صالحة.', 400);
+    await saveSetting(env, key, body);
+    return json({ ok: true });
+  }
+
+  if (path === '/data/announcements') {
+    if (method === 'GET') {
+      const activeOnly = url.searchParams.get('active') === 'true';
+      const query = activeOnly
+        ? 'SELECT payload FROM announcements WHERE is_active=1 ORDER BY created_at DESC'
+        : 'SELECT payload FROM announcements ORDER BY created_at DESC';
+      const { results = [] } = await env.DB.prepare(query).all<{ payload: string }>();
+      return json(results.map((row) => JSON.parse(row.payload)));
+    }
+    if (method !== 'POST') return error('الطريقة غير مدعومة.', 405);
+    const user = await requireUser(request, env);
+    if (isResponse(user)) return user;
+    const body = await readBody<Record<string, unknown>>(request);
+    if (!body?.title) return error('عنوان الإعلان مطلوب.', 400);
+    const id = `ann-${crypto.randomUUID()}`;
+    await writeAnnouncement(env, id, { ...body, id, createdAt: finiteNumber(body.createdAt, Date.now()) });
+    return json({ ok: true, id }, 201);
+  }
+
+  const announcementMatch = path.match(/^\/data\/announcements\/([^/]+)$/);
+  if (announcementMatch) {
+    const id = decodeURIComponent(announcementMatch[1]);
+    const user = await requireUser(request, env);
+    if (isResponse(user)) return user;
+    if (method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM announcements WHERE id=?').bind(id).run();
+      return json({ ok: true });
+    }
+    if (method === 'PUT') {
+      const current = await env.DB.prepare('SELECT payload FROM announcements WHERE id=?').bind(id).first<{ payload: string }>();
+      if (!current) return error('الإعلان غير موجود.', 404);
+      const updates = await readBody<Record<string, unknown>>(request);
+      if (!updates) return error('البيانات غير صالحة.', 400);
+      await writeAnnouncement(env, id, { ...JSON.parse(current.payload), ...updates, id });
+      return json({ ok: true });
+    }
+  }
+
+  if (path === '/data/lectures') {
+    if (method === 'GET') return json(await listLectures(env));
+    if (method !== 'POST') return error('الطريقة غير مدعومة.', 405);
+    const user = await requireUser(request, env);
+    if (isResponse(user)) return user;
+    const body = await readBody<Record<string, unknown>>(request);
+    if (!body?.title) return error('عنوان المادة مطلوب.', 400);
+    const id = `lec-${crypto.randomUUID()}`;
+    const record = { ...body, id, createdAt: finiteNumber(body.createdAt, Date.now()), views: 0, downloads: 0 };
+    await writeLecture(env, id, record);
+    return json({ ok: true, id }, 201);
+  }
+
+  if (path === '/data/lectures/duplicate' && method === 'POST') {
+    const body = await readBody<{ youtubeUrl?: string; excludeId?: string }>(request);
+    const target = String(body?.youtubeUrl || '').trim().toLowerCase();
+    if (!target) return json({ duplicate: false });
+    const lectures = await listLectures(env) as Array<Record<string, unknown>>;
+    return json({ duplicate: lectures.some((item) => item.id !== body?.excludeId && String(item.youtubeUrl || '').trim().toLowerCase() === target) });
+  }
+
+  if (path.startsWith('/data/lectures/') && path !== '/data/lectures/duplicate') {
+    const identifier = decodeURIComponent(path.slice('/data/lectures/'.length));
+    const [lectureId, action] = identifier.split('/');
+    if (action === 'views' || action === 'downloads') {
+      if (method !== 'POST') return error('الطريقة غير مدعومة.', 405);
+      const column = action === 'views' ? 'views' : 'downloads';
+      await env.DB.prepare(`UPDATE lectures SET ${column}=${column}+1 WHERE id=?`).bind(lectureId).run();
+      return json({ ok: true });
+    }
+    const row = await env.DB.prepare(`SELECT payload,views,downloads FROM lectures WHERE id=? OR slug=? OR short_slug=? LIMIT 1`)
+      .bind(identifier, identifier, identifier).first<{ payload: string; views: number; downloads: number }>();
+    if (method === 'GET') return row ? json(parsePayload(row.payload, { views: row.views, downloads: row.downloads })) : error('المادة غير موجودة.', 404);
+    const user = await requireUser(request, env);
+    if (isResponse(user)) return user;
+    if (method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM short_links WHERE lecture_id=?').bind(row ? parsePayload<{ id: string }>(row.payload).id : identifier).run();
+      await env.DB.prepare('DELETE FROM lectures WHERE id=?').bind(row ? parsePayload<{ id: string }>(row.payload).id : identifier).run();
+      return json({ ok: true });
+    }
+    if (method === 'PUT') {
+      if (!row) return error('المادة غير موجودة.', 404);
+      const updates = await readBody<Record<string, unknown>>(request);
+      if (!updates) return error('البيانات غير صالحة.', 400);
+      const old = parsePayload<Record<string, unknown>>(row.payload, { views: row.views, downloads: row.downloads });
+      const merged = { ...old, ...updates, id: old.id, views: row.views, downloads: row.downloads };
+      await writeLecture(env, String(old.id), merged);
+      return json({ ok: true });
+    }
+  }
+
+  if (path === '/data/categories') {
+    if (method === 'GET') {
+      const { results = [] } = await env.DB.prepare('SELECT payload FROM categories ORDER BY sort_order ASC,created_at ASC').all<{ payload: string }>();
+      return json(results.map((row) => JSON.parse(row.payload)));
+    }
+    if (method !== 'POST') return error('الطريقة غير مدعومة.', 405);
+    const user = await requireUser(request, env);
+    if (isResponse(user)) return user;
+    const body = await readBody<Record<string, unknown>>(request);
+    if (!body?.name || !body.slug) return error('اسم ورابط التصنيف مطلوبان.', 400);
+    const id = `cat-${crypto.randomUUID()}`;
+    await writeCategory(env, id, { ...body, id, createdAt: finiteNumber(body.createdAt, Date.now()) });
+    return json({ ok: true, id }, 201);
+  }
+
+  const categoryMatch = path.match(/^\/data\/categories\/([^/]+)$/);
+  if (categoryMatch) {
+    const id = decodeURIComponent(categoryMatch[1]);
+    const user = await requireUser(request, env);
+    if (isResponse(user)) return user;
+    if (method === 'DELETE') {
+      const linked = await env.DB.prepare("SELECT COUNT(*) AS count FROM lectures l, json_each(l.payload, '$.categoryIds') j WHERE j.value=?").bind(id).first<{ count: number }>().catch(() => null);
+      if (linked?.count) return error('التصنيف مرتبط بمواد موجودة.', 409);
+      await env.DB.prepare('DELETE FROM categories WHERE id=?').bind(id).run();
+      return json({ ok: true });
+    }
+    if (method === 'PUT') {
+      const current = await env.DB.prepare('SELECT payload FROM categories WHERE id=?').bind(id).first<{ payload: string }>();
+      if (!current) return error('التصنيف غير موجود.', 404);
+      const updates = await readBody<Record<string, unknown>>(request);
+      if (!updates) return error('البيانات غير صالحة.', 400);
+      await writeCategory(env, id, { ...JSON.parse(current.payload), ...updates, id });
+      return json({ ok: true });
+    }
+  }
+
+  if (path === '/data/admins' && method === 'GET') {
+    const user = await requireUser(request, env);
+    if (isResponse(user)) return user;
+    const { results = [] } = await env.DB.prepare('SELECT email,username,role,must_change_password,created_at FROM auth_users ORDER BY created_at ASC').all<{
+      email: string; username: string | null; role: 'super_admin' | 'admin'; must_change_password: number; created_at: number;
+    }>();
+    return json(results.map((row) => ({ id: row.email, email: row.email, username: row.username, role: row.role, mustChangePassword: Boolean(row.must_change_password), createdAt: row.created_at })));
+  }
+
+  if (path === '/data/admins' && method === 'POST') {
+    const user = await requireSuperAdmin(request, env);
+    if (isResponse(user)) return user;
+    const body = await readBody<{ email?: string; username?: string; role?: 'super_admin' | 'admin'; password?: string; firebaseAllowed?: boolean }>(request);
+    const email = normalizeEmail(body?.email);
+    const username = String(body?.username || email.split('@')[0]).trim().toLowerCase();
+    const password = body?.password || '';
+    const role = body?.role === 'super_admin' ? 'super_admin' : 'admin';
+    if (!email.includes('@') || username.length < 3 || password.length < 12) return error('أدخل بريدًا صحيحًا واسم مستخدم وكلمة مرور من 12 خانة على الأقل.', 400);
+    const record = await makePasswordRecord(password);
+    try {
+      await env.DB.prepare(`INSERT INTO auth_users(email,username,role,password_hash,password_salt,password_iterations,password_algorithm,must_change_password,firebase_allowed,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)`).bind(email, username, role, record.password_hash, record.password_salt, record.password_iterations,
+          record.password_algorithm, 1, body?.firebaseAllowed === false ? 0 : 1, Date.now(), Date.now()).run();
+      await env.DB.prepare(`INSERT INTO admins(id,email,role,created_at,payload) VALUES(?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET email=excluded.email,role=excluded.role,payload=excluded.payload`)
+        .bind(email, email, role, Date.now(), JSON.stringify({ id: email, email, role, createdAt: Date.now() })).run();
+      return json({ ok: true }, 201);
+    } catch { return error('البريد أو اسم المستخدم مسجل مسبقًا.', 409); }
+  }
+
+  const adminMatch = path.match(/^\/data\/admins\/([^/]+)(?:\/(password|role))?$/);
+  if (adminMatch) {
+    const email = normalizeEmail(decodeURIComponent(adminMatch[1]));
+    const action = adminMatch[2];
+    if (action === 'password' && method === 'PUT') {
+      const user = await requireUser(request, env);
+      if (isResponse(user)) return user;
+      if (user.role !== 'super_admin' && user.email !== email) return error('لا تملك صلاحية تغيير كلمة مرور هذا الحساب.', 403);
+      const body = await readBody<{ password?: string }>(request);
+      const password = body?.password || '';
+      if (password.length < 12) return error('استخدم كلمة مرور من 12 خانة على الأقل.', 400);
+      const record = await makePasswordRecord(password);
+      await env.DB.prepare(`UPDATE auth_users SET password_hash=?,password_salt=?,password_iterations=?,password_algorithm=?,must_change_password=?,updated_at=? WHERE email=?`)
+        .bind(record.password_hash, record.password_salt, record.password_iterations, record.password_algorithm,
+          user.email === email ? 0 : 1, Date.now(), email).run();
+      return json({ ok: true });
+    }
+    if (action === 'role' && method === 'PUT') {
+      const user = await requireSuperAdmin(request, env);
+      if (isResponse(user)) return user;
+      const body = await readBody<{ role?: string }>(request);
+      const role = body?.role === 'super_admin' ? 'super_admin' : 'admin';
+      if (email === user.email && role !== 'super_admin') return error('لا يمكن سحب صلاحية المشرف العام من الحساب الحالي.', 400);
+      await env.DB.prepare('UPDATE auth_users SET role=?,updated_at=? WHERE email=?').bind(role, Date.now(), email).run();
+      await env.DB.prepare('UPDATE admins SET role=?,payload=json_set(payload,\'$.role\',?) WHERE id=?').bind(role, role, email).run();
+      return json({ ok: true });
+    }
+    if (!action && method === 'DELETE') {
+      const user = await requireSuperAdmin(request, env);
+      if (isResponse(user)) return user;
+      if (user.email === email) return error('لا يمكنك حذف حسابك الحالي.', 400);
+      const target = await env.DB.prepare('SELECT role FROM auth_users WHERE email=?').bind(email).first<{ role: string }>();
+      if (target?.role === 'super_admin') {
+        const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM auth_users WHERE role='super_admin'").first<{ count: number }>();
+        if ((count?.count || 0) <= 1) return error('لا يمكن حذف آخر مشرف عام.', 409);
+      }
+      await env.DB.prepare('DELETE FROM auth_users WHERE email=?').bind(email).run();
+      await env.DB.prepare('DELETE FROM admins WHERE id=?').bind(email).run();
+      return json({ ok: true });
+    }
+  }
+
+  if (path === '/media/upload-url' && method === 'POST') {
+    const user = await requireUser(request, env);
+    if (isResponse(user)) return user;
+    const body = await readBody<{ filename?: string; contentType?: string; size?: number }>(request);
+    if (!body) return error('بيانات الطلب غير صالحة.', 400);
+    const file = String(body.filename || '').trim().split(/[\\/]/).pop() || '';
+    const contentType = String(body.contentType || '').split(';')[0].trim().toLowerCase();
+    const size = Number(body.size);
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,110}\.(mp3|m4a|wav|ogg|oga|opus|aac|flac)$/i.test(file) || !/^audio\/[a-z0-9.+-]+$/.test(contentType)) {
+      return error('يسمح برفع الملفات الصوتية المدعومة فقط.', 415);
+    }
+    if (!Number.isFinite(size) || size <= 0 || size > 100 * 1024 * 1024) return error('حجم الملف يجب ألا يتجاوز 100 ميغابايت.', 413);
+    const key = `media/audio/${crypto.randomUUID()}-${file}`;
+    try {
+      const uploadUrl = await presignR2Put(env, key, contentType);
+      const publicUrl = env.R2_PUBLIC_BASE_URL
+        ? `${env.R2_PUBLIC_BASE_URL.replace(/\/$/, '')}/${key}`
+        : `${url.origin}/media/${key}`;
+      return json({ ok: true, key, uploadUrl, publicUrl, expiresIn: 300 });
+    } catch (cause) {
+      console.error('D1-authorized R2 presign failed', String(cause));
+      return error('تعذر تجهيز رفع الملف إلى التخزين السحابي.', 503);
+    }
+  }
+
+  return error('المسار غير موجود.', 404);
+}

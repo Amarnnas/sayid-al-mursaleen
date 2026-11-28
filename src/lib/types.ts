@@ -80,6 +80,7 @@ export interface Admin {
   id: string; // doc ID is lowercase email
   email: string;
   role: 'super_admin' | 'admin';
-  password?: string;
+  username?: string | null;
+  mustChangePassword?: boolean;
   createdAt: number;
 }

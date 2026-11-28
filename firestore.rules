@@ -14,15 +14,14 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/admins/$(request.auth.token.email.lower()));
     }
 
-    // Default catch-all rules
+    // Deny access outside the explicitly listed collections below.
     match /{document=**} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow read, write: if false;
     }
     
     // Explicit security rules for the admins collection
     match /admins/{adminEmail} {
-      allow read: if true;
+      allow read: if isAdmin();
       // Writing (creating/updating/deleting) admins is allowed if the caller is an authenticated administrator
       allow write: if isAdmin();
     }

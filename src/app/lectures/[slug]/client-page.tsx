@@ -12,7 +12,7 @@ import {
   getYouTubeThumbnail,
   getGeneralSettings,
   getPrayerSettings
-} from '../../../lib/firebase/db'
+} from '../../../lib/d1/db'
 import { Lecture, Category, GeneralSettings, PrayerSettings } from '../../../lib/types'
 import {
   ARCHIVE_AUDIO_EXTENSIONS,
