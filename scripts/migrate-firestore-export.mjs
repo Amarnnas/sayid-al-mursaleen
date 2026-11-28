@@ -16,6 +16,8 @@ const collections = parsed.collections || parsed;
 const names = ['settings', 'categories', 'lectures', 'announcements', 'admins'];
 const docs = Object.fromEntries(names.map((name) => [name, normalizeCollection(collections[name]) ]));
 const PASSWORD_ITERATIONS = 600_000;
+const PBKDF2_STEP_ITERATIONS = 100_000;
+const PASSWORD_ALGORITHM = 'pbkdf2-sha256-chain-v1';
 
 function normalizeCollection(value) {
   if (Array.isArray(value)) return value.map((item) => ({ ...item, id: String(item.id ?? item.documentId ?? '') }));
@@ -35,8 +37,12 @@ function withoutPasswordFields(value) {
 }
 function hashPassword(password) {
   const salt = randomBytes(16);
+  let material = Buffer.from(password, 'utf8');
+  for (let step = 0; step < PASSWORD_ITERATIONS / PBKDF2_STEP_ITERATIONS; step++) {
+    material = pbkdf2Sync(material, salt, PBKDF2_STEP_ITERATIONS, 32, 'sha256');
+  }
   return {
-    hash: pbkdf2Sync(password, salt, PASSWORD_ITERATIONS, 32, 'sha256').toString('hex'),
+    hash: material.toString('hex'),
     salt: salt.toString('hex'),
   };
 }
@@ -78,7 +84,7 @@ for (const item of docs.admins) {
   while (usernames.has(username)) username = `${baseUsername.slice(0, 42)}-${suffix++}`;
   usernames.add(username);
   const mustChangePassword = !password || password.length < 12 ? 1 : 0;
-  statements.push(`INSERT INTO auth_users(email,username,role,password_hash,password_salt,password_iterations,password_algorithm,must_change_password,firebase_allowed,created_at,updated_at) VALUES('${esc(email)}','${esc(username)}','${role}',${credential.hash ? `'${credential.hash}'` : 'NULL'},${credential.salt ? `'${credential.salt}'` : 'NULL'},${credential.hash ? PASSWORD_ITERATIONS : 'NULL'},${credential.hash ? "'pbkdf2-sha256'" : 'NULL'},${mustChangePassword},1,${createdAt},${Date.now()}) ON CONFLICT(email) DO UPDATE SET username=excluded.username,role=excluded.role,password_hash=excluded.password_hash,password_salt=excluded.password_salt,password_iterations=excluded.password_iterations,password_algorithm=excluded.password_algorithm,must_change_password=excluded.must_change_password,firebase_allowed=1,updated_at=excluded.updated_at;`);
+  statements.push(`INSERT INTO auth_users(email,username,role,password_hash,password_salt,password_iterations,password_algorithm,must_change_password,firebase_allowed,created_at,updated_at) VALUES('${esc(email)}','${esc(username)}','${role}',${credential.hash ? `'${credential.hash}'` : 'NULL'},${credential.salt ? `'${credential.salt}'` : 'NULL'},${credential.hash ? PASSWORD_ITERATIONS : 'NULL'},${credential.hash ? `'${PASSWORD_ALGORITHM}'` : 'NULL'},${mustChangePassword},1,${createdAt},${Date.now()}) ON CONFLICT(email) DO UPDATE SET username=excluded.username,role=excluded.role,password_hash=excluded.password_hash,password_salt=excluded.password_salt,password_iterations=excluded.password_iterations,password_algorithm=excluded.password_algorithm,must_change_password=excluded.must_change_password,firebase_allowed=1,updated_at=excluded.updated_at;`);
 }
 
 console.log('Firestore export preview (read only)');

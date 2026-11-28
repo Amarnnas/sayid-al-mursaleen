@@ -7,6 +7,8 @@ const email = (process.env.D1_ADMIN_EMAIL || 'ammmar@ammar.com').trim().toLowerC
 const username = (process.env.D1_ADMIN_USERNAME || 'ammar').trim().toLowerCase();
 const database = process.env.CLOUDFLARE_D1_DATABASE || 'database';
 const iterations = 600_000;
+const stepIterations = 100_000;
+const algorithm = 'pbkdf2-sha256-chain-v1';
 
 if (!stdin.isTTY || typeof stdin.setRawMode !== 'function') {
   console.error('شغّل هذا الأمر من طرفية تفاعلية لإدخال كلمة المرور بشكل مخفي.');
@@ -46,11 +48,15 @@ if (!password || password.length > 1024) {
 }
 
 const salt = randomBytes(16);
-const hash = pbkdf2Sync(password, salt, iterations, 32, 'sha256').toString('hex');
+let material = Buffer.from(password, 'utf8');
+for (let step = 0; step < iterations / stepIterations; step++) {
+  material = pbkdf2Sync(material, salt, stepIterations, 32, 'sha256');
+}
+const hash = material.toString('hex');
 const saltHex = salt.toString('hex');
 const now = Date.now();
 const quote = (value) => `'${String(value).replaceAll("'", "''")}'`;
-const sql = `INSERT INTO auth_users(email,username,role,password_hash,password_salt,password_iterations,password_algorithm,must_change_password,firebase_allowed,created_at,updated_at) VALUES(${quote(email)},${quote(username)},'super_admin','${hash}','${saltHex}',${iterations},'pbkdf2-sha256',1,1,${now},${now}) ON CONFLICT(email) DO UPDATE SET username=excluded.username,role='super_admin',password_hash=excluded.password_hash,password_salt=excluded.password_salt,password_iterations=excluded.password_iterations,password_algorithm=excluded.password_algorithm,must_change_password=1,firebase_allowed=1,updated_at=excluded.updated_at; INSERT INTO admins(id,email,role,created_at,payload) VALUES(${quote(email)},${quote(email)},'super_admin',${now},${quote(JSON.stringify({ id: email, email, role: 'super_admin', createdAt: now }))}) ON CONFLICT(id) DO UPDATE SET email=excluded.email,role='super_admin',created_at=excluded.created_at,payload=excluded.payload;`;
+const sql = `INSERT INTO auth_users(email,username,role,password_hash,password_salt,password_iterations,password_algorithm,must_change_password,firebase_allowed,created_at,updated_at) VALUES(${quote(email)},${quote(username)},'super_admin','${hash}','${saltHex}',${iterations},'${algorithm}',1,1,${now},${now}) ON CONFLICT(email) DO UPDATE SET username=excluded.username,role='super_admin',password_hash=excluded.password_hash,password_salt=excluded.password_salt,password_iterations=excluded.password_iterations,password_algorithm=excluded.password_algorithm,must_change_password=1,firebase_allowed=1,updated_at=excluded.updated_at; INSERT INTO admins(id,email,role,created_at,payload) VALUES(${quote(email)},${quote(email)},'super_admin',${now},${quote(JSON.stringify({ id: email, email, role: 'super_admin', createdAt: now }))}) ON CONFLICT(id) DO UPDATE SET email=excluded.email,role='super_admin',created_at=excluded.created_at,payload=excluded.payload;`;
 
 const child = spawn('npx', ['wrangler', 'd1', 'execute', database, '--remote', '--command', sql, '--config', 'worker/wrangler.jsonc'], { stdio: 'inherit', shell: process.platform === 'win32' });
 child.once('error', (error) => { console.error(`تعذر تشغيل Wrangler: ${error.message}`); process.exitCode = 1; });

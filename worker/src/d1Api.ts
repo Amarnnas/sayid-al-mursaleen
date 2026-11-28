@@ -3,6 +3,12 @@ import type { Env } from './index';
 const SESSION_COOKIE = 'sayid_session';
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 const PASSWORD_ITERATIONS = 600_000;
+const MAX_PBKDF2_ITERATIONS_PER_CALL = 100_000;
+const PASSWORD_ALGORITHM = 'pbkdf2-sha256-chain-v1';
+const AUDIO_CONTENT_TYPES: Record<string, string> = {
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg',
+  oga: 'audio/ogg', opus: 'audio/opus', aac: 'audio/aac', flac: 'audio/flac',
+};
 const encoder = new TextEncoder();
 
 type AuthUser = {
@@ -93,8 +99,12 @@ async function presignR2Put(env: Env, key: string, contentType: string): Promise
     'X-Amz-Algorithm': 'AWS4-HMAC-SHA256', 'X-Amz-Credential': credential,
     'X-Amz-Date': amzDate, 'X-Amz-Expires': '300', 'X-Amz-SignedHeaders': 'content-type;host',
   });
-  const canonicalQuery = [...query.entries()].sort(([a], [b]) => a.localeCompare(b))
-    .map(([keyName, value]) => `${encodeURIComponent(keyName)}=${encodeURIComponent(value)}`).join('&');
+  // SigV4 sorts by the encoded key and value; sorting URLSearchParams entries
+  // before encoding can produce a different canonical query string.
+  const canonicalQuery = [...query.entries()]
+    .map(([keyName, value]) => [encodeURIComponent(keyName), encodeURIComponent(value)] as const)
+    .sort(([keyA, valueA], [keyB, valueB]) => keyA.localeCompare(keyB) || valueA.localeCompare(valueB))
+    .map(([keyName, value]) => `${keyName}=${value}`).join('&');
   const canonicalHeaders = `content-type:${contentType.trim()}\nhost:${host}\n`;
   const canonical = `PUT\n${path}\n${canonicalQuery}\n${canonicalHeaders}\ncontent-type;host\nUNSIGNED-PAYLOAD`;
   const digest = bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(canonical))));
@@ -110,9 +120,18 @@ async function presignR2Put(env: Env, key: string, contentType: string): Promise
 }
 
 async function derivePasswordHash(password: string, saltHex: string, iterations: number): Promise<string> {
-  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: hexToBytes(saltHex).buffer as ArrayBuffer, iterations, hash: 'SHA-256' }, key, 256);
-  return bytesToHex(new Uint8Array(bits));
+  if (!Number.isInteger(iterations) || iterations < MAX_PBKDF2_ITERATIONS_PER_CALL ||
+      iterations > PASSWORD_ITERATIONS || iterations % MAX_PBKDF2_ITERATIONS_PER_CALL !== 0) {
+    throw new Error('عدد تكرارات اشتقاق كلمة المرور غير صالح.');
+  }
+  const salt = hexToBytes(saltHex).buffer as ArrayBuffer;
+  let material = encoder.encode(password);
+  for (let step = 0; step < iterations / MAX_PBKDF2_ITERATIONS_PER_CALL; step++) {
+    const key = await crypto.subtle.importKey('raw', material.buffer as ArrayBuffer, 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: MAX_PBKDF2_ITERATIONS_PER_CALL, hash: 'SHA-256' }, key, 256);
+    material = new Uint8Array(bits);
+  }
+  return bytesToHex(material);
 }
 
 export async function makePasswordRecord(password: string) {
@@ -122,16 +141,21 @@ export async function makePasswordRecord(password: string) {
     password_hash: await derivePasswordHash(password, passwordSalt, PASSWORD_ITERATIONS),
     password_salt: passwordSalt,
     password_iterations: PASSWORD_ITERATIONS,
-    password_algorithm: 'pbkdf2-sha256',
+    password_algorithm: PASSWORD_ALGORITHM,
   };
 }
 
 async function verifyPassword(user: AuthUser, password: string): Promise<boolean> {
-  if (!user.password_hash || !user.password_salt || user.password_algorithm !== 'pbkdf2-sha256') {
-    await derivePasswordHash(password, '00000000000000000000000000000000', PASSWORD_ITERATIONS);
+  const iterations = user.password_iterations || 0;
+  const algorithmSupported = user.password_algorithm === PASSWORD_ALGORITHM ||
+    (user.password_algorithm === 'pbkdf2-sha256' && iterations === MAX_PBKDF2_ITERATIONS_PER_CALL);
+  if (!user.password_hash || !user.password_salt || !algorithmSupported ||
+      iterations < MAX_PBKDF2_ITERATIONS_PER_CALL || iterations > PASSWORD_ITERATIONS ||
+      iterations % MAX_PBKDF2_ITERATIONS_PER_CALL !== 0) {
+    await derivePasswordHash(password, '00000000000000000000000000000000', MAX_PBKDF2_ITERATIONS_PER_CALL);
     return false;
   }
-  const candidate = await derivePasswordHash(password, user.password_salt, user.password_iterations || PASSWORD_ITERATIONS);
+  const candidate = await derivePasswordHash(password, user.password_salt, iterations);
   if (candidate.length !== user.password_hash.length) return false;
   let difference = 0;
   for (let i = 0; i < candidate.length; i++) difference |= candidate.charCodeAt(i) ^ user.password_hash.charCodeAt(i);
@@ -571,14 +595,15 @@ export async function handleD1Api(request: Request, env: Env): Promise<Response>
     if (isResponse(user)) return user;
     const body = await readBody<{ filename?: string; contentType?: string; size?: number }>(request);
     if (!body) return error('بيانات الطلب غير صالحة.', 400);
-    const file = String(body.filename || '').trim().split(/[\\/]/).pop() || '';
+    const originalFilename = String(body.filename || '').trim().split(/[\\/]/).pop() || '';
     const contentType = String(body.contentType || '').split(';')[0].trim().toLowerCase();
     const size = Number(body.size);
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,110}\.(mp3|m4a|wav|ogg|oga|opus|aac|flac)$/i.test(file) || !/^audio\/[a-z0-9.+-]+$/.test(contentType)) {
+    const extension = /\.([a-z0-9]+)$/i.exec(originalFilename)?.[1]?.toLowerCase();
+    if (!extension || AUDIO_CONTENT_TYPES[extension] !== contentType) {
       return error('يسمح برفع الملفات الصوتية المدعومة فقط.', 415);
     }
     if (!Number.isFinite(size) || size <= 0 || size > 100 * 1024 * 1024) return error('حجم الملف يجب ألا يتجاوز 100 ميغابايت.', 413);
-    const key = `media/audio/${crypto.randomUUID()}-${file}`;
+    const key = `media/audio/${crypto.randomUUID()}.${extension}`;
     try {
       const uploadUrl = await presignR2Put(env, key, contentType);
       const publicUrl = env.R2_PUBLIC_BASE_URL

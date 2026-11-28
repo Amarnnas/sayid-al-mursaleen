@@ -20,6 +20,7 @@ The `database` D1 binding is configured in `worker/wrangler.jsonc` and `wrangler
 ```
 
 This creates the content and auth tables. Do not run an importer until migrations finish successfully.
+Applying migrations creates the tables only; it does not copy the existing Firestore records. If the site is switched to D1 before the import, content lists will be empty while the source records remain in Firestore.
 
 ## Move existing Firestore records
 
