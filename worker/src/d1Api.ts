@@ -5,6 +5,10 @@ const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 const PASSWORD_ITERATIONS = 600_000;
 const MAX_PBKDF2_ITERATIONS_PER_CALL = 100_000;
 const PASSWORD_ALGORITHM = 'pbkdf2-sha256-chain-v1';
+const AUDIO_CONTENT_TYPES: Record<string, string> = {
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg',
+  oga: 'audio/ogg', opus: 'audio/opus', aac: 'audio/aac', flac: 'audio/flac',
+};
 const encoder = new TextEncoder();
 
 type AuthUser = {
@@ -587,14 +591,15 @@ export async function handleD1Api(request: Request, env: Env): Promise<Response>
     if (isResponse(user)) return user;
     const body = await readBody<{ filename?: string; contentType?: string; size?: number }>(request);
     if (!body) return error('بيانات الطلب غير صالحة.', 400);
-    const file = String(body.filename || '').trim().split(/[\\/]/).pop() || '';
+    const originalFilename = String(body.filename || '').trim().split(/[\\/]/).pop() || '';
     const contentType = String(body.contentType || '').split(';')[0].trim().toLowerCase();
     const size = Number(body.size);
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,110}\.(mp3|m4a|wav|ogg|oga|opus|aac|flac)$/i.test(file) || !/^audio\/[a-z0-9.+-]+$/.test(contentType)) {
+    const extension = /\.([a-z0-9]+)$/i.exec(originalFilename)?.[1]?.toLowerCase();
+    if (!extension || AUDIO_CONTENT_TYPES[extension] !== contentType) {
       return error('يسمح برفع الملفات الصوتية المدعومة فقط.', 415);
     }
     if (!Number.isFinite(size) || size <= 0 || size > 100 * 1024 * 1024) return error('حجم الملف يجب ألا يتجاوز 100 ميغابايت.', 413);
-    const key = `media/audio/${crypto.randomUUID()}-${file}`;
+    const key = `media/audio/${crypto.randomUUID()}.${extension}`;
     try {
       const uploadUrl = await presignR2Put(env, key, contentType);
       const publicUrl = env.R2_PUBLIC_BASE_URL
