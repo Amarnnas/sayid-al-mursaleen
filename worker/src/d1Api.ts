@@ -3,6 +3,8 @@ import type { Env } from './index';
 const SESSION_COOKIE = 'sayid_session';
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 const PASSWORD_ITERATIONS = 600_000;
+const MAX_PBKDF2_ITERATIONS_PER_CALL = 100_000;
+const PASSWORD_ALGORITHM = 'pbkdf2-sha256-chain-v1';
 const encoder = new TextEncoder();
 
 type AuthUser = {
@@ -110,9 +112,18 @@ async function presignR2Put(env: Env, key: string, contentType: string): Promise
 }
 
 async function derivePasswordHash(password: string, saltHex: string, iterations: number): Promise<string> {
-  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: hexToBytes(saltHex).buffer as ArrayBuffer, iterations, hash: 'SHA-256' }, key, 256);
-  return bytesToHex(new Uint8Array(bits));
+  if (!Number.isInteger(iterations) || iterations < MAX_PBKDF2_ITERATIONS_PER_CALL ||
+      iterations > PASSWORD_ITERATIONS || iterations % MAX_PBKDF2_ITERATIONS_PER_CALL !== 0) {
+    throw new Error('عدد تكرارات اشتقاق كلمة المرور غير صالح.');
+  }
+  const salt = hexToBytes(saltHex).buffer as ArrayBuffer;
+  let material = encoder.encode(password);
+  for (let step = 0; step < iterations / MAX_PBKDF2_ITERATIONS_PER_CALL; step++) {
+    const key = await crypto.subtle.importKey('raw', material.buffer as ArrayBuffer, 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: MAX_PBKDF2_ITERATIONS_PER_CALL, hash: 'SHA-256' }, key, 256);
+    material = new Uint8Array(bits);
+  }
+  return bytesToHex(material);
 }
 
 export async function makePasswordRecord(password: string) {
@@ -122,16 +133,21 @@ export async function makePasswordRecord(password: string) {
     password_hash: await derivePasswordHash(password, passwordSalt, PASSWORD_ITERATIONS),
     password_salt: passwordSalt,
     password_iterations: PASSWORD_ITERATIONS,
-    password_algorithm: 'pbkdf2-sha256',
+    password_algorithm: PASSWORD_ALGORITHM,
   };
 }
 
 async function verifyPassword(user: AuthUser, password: string): Promise<boolean> {
-  if (!user.password_hash || !user.password_salt || user.password_algorithm !== 'pbkdf2-sha256') {
-    await derivePasswordHash(password, '00000000000000000000000000000000', PASSWORD_ITERATIONS);
+  const iterations = user.password_iterations || 0;
+  const algorithmSupported = user.password_algorithm === PASSWORD_ALGORITHM ||
+    (user.password_algorithm === 'pbkdf2-sha256' && iterations === MAX_PBKDF2_ITERATIONS_PER_CALL);
+  if (!user.password_hash || !user.password_salt || !algorithmSupported ||
+      iterations < MAX_PBKDF2_ITERATIONS_PER_CALL || iterations > PASSWORD_ITERATIONS ||
+      iterations % MAX_PBKDF2_ITERATIONS_PER_CALL !== 0) {
+    await derivePasswordHash(password, '00000000000000000000000000000000', MAX_PBKDF2_ITERATIONS_PER_CALL);
     return false;
   }
-  const candidate = await derivePasswordHash(password, user.password_salt, user.password_iterations || PASSWORD_ITERATIONS);
+  const candidate = await derivePasswordHash(password, user.password_salt, iterations);
   if (candidate.length !== user.password_hash.length) return false;
   let difference = 0;
   for (let i = 0; i < candidate.length; i++) difference |= candidate.charCodeAt(i) ^ user.password_hash.charCodeAt(i);
