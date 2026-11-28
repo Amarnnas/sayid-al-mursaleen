@@ -1,0 +1,9 @@
+# Worker secrets (set with `wrangler secret put NAME`; do not commit real values)
+IA_ACCESS_KEY=
+IA_SECRET_KEY=
+FIREBASE_PROJECT_ID=
+FIREBASE_WEB_API_KEY=
+R2_ACCOUNT_ID=2a4459a6ca2110b78f173c23932cddbb
+R2_BUCKET_NAME=media
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=

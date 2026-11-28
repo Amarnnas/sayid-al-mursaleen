@@ -12,7 +12,7 @@ This repository now includes a Cloudflare Workers deployment path for the existi
 ## Local setup and preview
 
 1. Install dependencies with `npm install`.
-2. Create a D1 database and the R2 bucket, then replace `REPLACE_WITH_DATABASE_ID` in root and `worker/wrangler.jsonc`.
+2. D1 `database` and R2 bucket `media` are already created. Their IDs/names are configured in root `wrangler.jsonc` and `worker/wrangler.jsonc`.
 3. Apply the schema locally with `npx wrangler d1 migrations apply sayid-al-mursaleen --local`.
 4. Set frontend `.env.local` values from `.env.example`. Set local media Worker secrets in `worker/.dev.vars` (copy `.dev.vars.example`); never commit actual keys.
 5. Run `npm run cf:preview` for a Workers-runtime preview. `npm run dev` remains available for regular Next.js development.

@@ -40,8 +40,10 @@ yarn-error.log*
 # cloudflare worker local secrets & state
 .dev.vars
 .wrangler/
+/.cloudflare/
 
 # typescript
 *.tsbuildinfo
 next-env.d.ts
 .open-next
+.git-credentials

@@ -4,10 +4,11 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-27",
   "observability": { "enabled": true },
+  "vars": {
+    "R2_ACCOUNT_ID": "2a4459a6ca2110b78f173c23932cddbb",
+    "R2_BUCKET_NAME": "media"
+  },
   "r2_buckets": [
-    { "binding": "MEDIA", "bucket_name": "sayid-al-mursaleen-media" }
-  ],
-  "d1_databases": [
-    { "binding": "D1", "database_name": "sayid-al-mursaleen", "database_id": "REPLACE_WITH_DATABASE_ID", "migrations_dir": "../migrations" }
+    { "binding": "MEDIA", "bucket_name": "media" }
   ]
 }

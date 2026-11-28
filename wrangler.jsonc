@@ -6,7 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
   "assets": { "directory": ".cloudflare/assets", "binding": "ASSETS" },
-  "d1_databases": [{ "binding": "DB", "database_name": "sayid-al-mursaleen", "database_id": "REPLACE_WITH_DATABASE_ID", "migrations_dir": "migrations" }],
-  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "sayid-al-mursaleen-media" }, { "binding": "MEDIA_PREVIEW", "bucket_name": "sayid-al-mursaleen-media-preview" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "database", "database_id": "b803a197-c8e1-416e-b716-4786cbcca7b5", "migrations_dir": "migrations" }],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "media" }],
   "vars": { "APP_ENV": "production" }
 }
