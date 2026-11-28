@@ -99,8 +99,12 @@ async function presignR2Put(env: Env, key: string, contentType: string): Promise
     'X-Amz-Algorithm': 'AWS4-HMAC-SHA256', 'X-Amz-Credential': credential,
     'X-Amz-Date': amzDate, 'X-Amz-Expires': '300', 'X-Amz-SignedHeaders': 'content-type;host',
   });
-  const canonicalQuery = [...query.entries()].sort(([a], [b]) => a.localeCompare(b))
-    .map(([keyName, value]) => `${encodeURIComponent(keyName)}=${encodeURIComponent(value)}`).join('&');
+  // SigV4 sorts by the encoded key and value; sorting URLSearchParams entries
+  // before encoding can produce a different canonical query string.
+  const canonicalQuery = [...query.entries()]
+    .map(([keyName, value]) => [encodeURIComponent(keyName), encodeURIComponent(value)] as const)
+    .sort(([keyA, valueA], [keyB, valueB]) => keyA.localeCompare(keyB) || valueA.localeCompare(valueB))
+    .map(([keyName, value]) => `${keyName}=${value}`).join('&');
   const canonicalHeaders = `content-type:${contentType.trim()}\nhost:${host}\n`;
   const canonical = `PUT\n${path}\n${canonicalQuery}\n${canonicalHeaders}\ncontent-type;host\nUNSIGNED-PAYLOAD`;
   const digest = bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(canonical))));

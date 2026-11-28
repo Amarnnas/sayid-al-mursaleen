@@ -11,13 +11,14 @@ export interface R2UploadResult { key: string; url: string; }
 
 function describeR2Response(status: number, body: string): string {
   const code = /<Code>([^<]+)<\/Code>/i.exec(body)?.[1];
+  const message = /<Message>([^<]+)<\/Message>/i.exec(body)?.[1];
   if (code === 'SignatureDoesNotMatch' || code === 'AccessDenied') {
     return 'رفض التخزين رابط الرفع. تحقق من إعدادات صلاحيات R2 ثم أعد المحاولة.';
   }
   if (code === 'RequestTimeTooSkewed' || code === 'ExpiredToken') {
     return 'انتهت صلاحية رابط الرفع. أعد المحاولة.';
   }
-  if (status === 403) return 'رفض التخزين صلاحية الرفع. تحقق من إعدادات R2 وCORS.';
+  if (status === 403) return `رفض التخزين صلاحية الرفع${code ? ` (${code})` : ''}${message ? `: ${message}` : ''}.`;
   if (status === 413) return 'الملف أكبر من الحد المسموح به للتخزين.';
   if (status >= 500) return `خدمة التخزين لم تقبل الملف (رمز ${status}). أعد المحاولة بعد قليل.`;
   return `رفضت خدمة التخزين الملف (رمز ${status}).`;
@@ -52,7 +53,7 @@ export async function uploadAudioToR2(file: File, onProgress?: (percent: number)
         reject(new Error(describeR2Response(xhr.status, xhr.responseText || '')));
       }
     };
-    xhr.onerror = () => reject(new Error('تعذر الوصول إلى التخزين السحابي. تحقق من الاتصال وإعدادات CORS لنطاق الموقع.'));
+    xhr.onerror = () => reject(new Error('تعذر استلام رد من R2. غالبًا منع CORS الاتصال؛ تحقق أن إعدادات CORS في bucket تسمح بـ PUT وContent-Type لنطاق الموقع.'));
     xhr.ontimeout = () => reject(new Error('استغرق رفع الملف وقتًا أطول من صلاحية رابط الرفع. أعد المحاولة مع اتصال أكثر استقرارًا.'));
     xhr.onabort = () => reject(new DOMException('تم إلغاء الرفع.', 'AbortError'));
     signal?.addEventListener('abort', () => xhr.abort(), { once: true });
