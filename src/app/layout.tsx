@@ -1,11 +1,15 @@
 import type { Metadata } from "next";
-import { Cairo } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
+import { AudioPlayerProvider } from "@/components/AudioPlayerProvider";
 
-const cairo = Cairo({
+const cairo = localFont({
+  src: [
+    { path: "../../public/fonts/Cairo-Regular.ttf", weight: "400", style: "normal" },
+    { path: "../../public/fonts/Cairo-Bold.ttf", weight: "700", style: "normal" },
+    { path: "../../public/fonts/Cairo-Black.ttf", weight: "900", style: "normal" },
+  ],
   variable: "--font-cairo",
-  subsets: ["arabic", "latin"],
-  weight: ["200", "300", "400", "500", "600", "700", "800", "900"],
 });
 
 export const metadata: Metadata = {
@@ -142,7 +146,7 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-full flex flex-col font-sans bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
-        {children}
+        <AudioPlayerProvider>{children}</AudioPlayerProvider>
       </body>
     </html>
   );

@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sayid-al-mursaleen",
+  "main": ".cloudflare/worker.js",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "assets": { "directory": ".cloudflare/assets", "binding": "ASSETS" },
+  "d1_databases": [{ "binding": "DB", "database_name": "database", "database_id": "b803a197-c8e1-416e-b716-4786cbcca7b5", "migrations_dir": "migrations" }],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "media" }],
+  "vars": { "APP_ENV": "production" }
+}

@@ -16,6 +16,8 @@ export interface Lecture {
   thumbnailUrl?: string;
   categoryIds?: string[]; // IDs of associated categories
   mp3Url?: string; // external direct audio link
+  r2Url?: string; // Cloudflare R2 audio URL (legacy compatibility)
+  audioUrl?: string; // canonical audio source URL
   slug?: string; // slug for clean URLs
   shortSlug?: string; // short slug for /l/ URLs (auto-generated)
   views?: number; // total views count
