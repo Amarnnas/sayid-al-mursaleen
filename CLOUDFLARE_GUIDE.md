@@ -14,9 +14,7 @@ The site now reads and writes content through Cloudflare D1. The media Worker va
 The `database` D1 binding is configured in `worker/wrangler.jsonc` and `wrangler.jsonc`. After logging in to Wrangler, apply the schema:
 
 ```sh
-```
-```npx wrangler d1 migrations apply database --remote --config worker/wrangler.jsonc
-
+npx wrangler d1 migrations apply database --remote --config worker/wrangler.jsonc
 ```
 
 This creates the content and auth tables. Do not run an importer until migrations finish successfully.
@@ -24,10 +22,18 @@ Applying migrations creates the tables only; it does not copy the existing Fires
 
 ## Move existing Firestore records
 
-Export `settings`, `categories`, `lectures`, `announcements`, and `admins` as JSON. Accepted forms are maps keyed by document ID or arrays containing `{ id, ...fields }`.
+The project includes a read-only Firestore content exporter. Set the Firebase project ID and web API key from the existing Firebase web config (these are public client config values), then run:
 
 ```sh
-node scripts/migrate-firestore-export.mjs /path/to/firestore-export.json
+export NEXT_PUBLIC_FIREBASE_PROJECT_ID='your-project-id'
+export NEXT_PUBLIC_FIREBASE_API_KEY='your-web-api-key'
+node scripts/export-firestore-content.mjs
+```
+
+It writes `/tmp/firestore-content-export.json` with settings, categories, lectures, and announcements only. It does not read the admins collection or export passwords. If Firebase rules deny public reads, export those four collections from an authorized Firebase environment instead, using arrays of `{ id, ...fields }` or maps keyed by document ID.
+
+```sh
+node scripts/migrate-firestore-export.mjs /tmp/firestore-content-export.json
 ```
 
 Review the printed collection counts. The import is idempotent. Admin passwords are hashed before they enter D1, and password fields are removed from the imported admin payload. Imported passwords shorter than 12 characters, or admins without a stored password, must change/set their password on first login. Firestore is not modified by the importer.
@@ -37,7 +43,7 @@ After checking D1 counts and confirming the site works, remove the local export 
 To import after the dry run:
 
 ```sh
-CONFIRM_D1_IMPORT=yes node scripts/migrate-firestore-export.mjs /path/to/firestore-export.json --apply
+CONFIRM_D1_IMPORT=yes node scripts/migrate-firestore-export.mjs /tmp/firestore-content-export.json --apply
 ```
 
 The importer targets D1 named `database` by default. Set `CLOUDFLARE_D1_DATABASE` only when deliberately using another database.

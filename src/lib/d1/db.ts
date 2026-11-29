@@ -103,8 +103,21 @@ export const updateAdminPassword = async (email: string, password: string): Prom
 export const deleteAdmin = async (email: string): Promise<void> => { await d1Request(`data/admins/${encodeURIComponent(email)}`, { method: 'DELETE' }); };
 
 export type D1AuthUser = Admin & { username?: string | null; mustChangePassword?: boolean };
+export interface AdminApplication {
+  email: string;
+  displayName: string;
+  photoUrl: string;
+  requestedAt: number;
+}
+export type D1FirebaseLoginResult =
+  | { user: D1AuthUser }
+  | { application: AdminApplication & { status: 'pending' | 'approved' } };
 export const d1Login = (login: string, password: string) => d1Request<{ user: D1AuthUser }>('auth/login', post({ login, password }));
 export const d1Session = () => d1Request<{ user: D1AuthUser }>('auth/me');
 export const d1Logout = async (): Promise<void> => { await d1Request('auth/logout', { method: 'POST' }); };
-export const d1FirebaseLogin = (idToken: string) => d1Request<{ user: D1AuthUser }>('auth/firebase', post({ idToken }));
+export const d1FirebaseLogin = (idToken: string) => d1Request<D1FirebaseLoginResult>('auth/firebase', post({ idToken }));
+export const getAdminApplications = (): Promise<AdminApplication[]> => d1Request('data/admin-applications');
+export const approveAdminApplication = async (email: string): Promise<void> => {
+  await d1Request(`data/admin-applications/${encodeURIComponent(email)}/approve`, post({}));
+};
 export const changeMyD1Password = async (password: string): Promise<void> => { await d1Request('auth/password', put({ password })); };

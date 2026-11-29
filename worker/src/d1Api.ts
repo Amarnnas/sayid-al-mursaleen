@@ -234,10 +234,10 @@ async function validateFirebaseToken(token: string, env: Env) {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken: token }),
     });
     if (!response.ok) return null;
-    const result = await response.json() as { users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }> };
+    const result = await response.json() as { users?: Array<{ localId?: string; email?: string; emailVerified?: boolean; displayName?: string; photoUrl?: string }> };
     const found = result.users?.[0];
     return found?.localId && found.email && found.emailVerified
-      ? { uid: found.localId, email: found.email.toLowerCase() }
+      ? { uid: found.localId, email: found.email.toLowerCase(), displayName: found.displayName || '', photoUrl: found.photoUrl || '' }
       : null;
   } catch { return null; }
 }
@@ -359,9 +359,26 @@ export async function handleD1Api(request: Request, env: Env): Promise<Response>
     const user = await env.DB.prepare(`SELECT email,username,role,password_hash,password_salt,password_iterations,
       password_algorithm,must_change_password,firebase_allowed,created_at FROM auth_users WHERE lower(email)=? LIMIT 1`)
       .bind(identity.email).first<AuthUser>();
-    if (!user || !user.firebase_allowed) return error('حساب Firebase غير مربوط بمشرف مسجل في D1.', 403);
-    const session = await issueSession(user.email, env);
-    return json({ ok: true, user: safeUser(user) }, 200, { 'Set-Cookie': session.cookie });
+    if (user) {
+      if (!user.firebase_allowed) return error('تسجيل Google غير مفعّل لهذا الحساب. استخدم كلمة مرور D1 أو تواصل مع الإدارة.', 403);
+      const session = await issueSession(user.email, env);
+      return json({ ok: true, user: safeUser(user) }, 200, { 'Set-Cookie': session.cookie });
+    }
+
+    const prior = await env.DB.prepare('SELECT email,status,requested_at FROM admin_applications WHERE lower(email)=? LIMIT 1')
+      .bind(identity.email).first<{ email: string; status: 'pending' | 'approved'; requested_at: number }>();
+    if (prior?.status === 'approved') return error('تمت الموافقة على الطلب لكن الحساب غير جاهز. تواصل مع المشرف العام.', 409);
+    const now = Date.now();
+    await env.DB.prepare(`INSERT INTO admin_applications(email,firebase_uid,display_name,photo_url,status,requested_at)
+      VALUES(?,?,?,?,'pending',?) ON CONFLICT(email) DO UPDATE SET
+      display_name=excluded.display_name,photo_url=excluded.photo_url`)
+      .bind(identity.email, identity.uid, identity.displayName, identity.photoUrl, now).run();
+    const application = await env.DB.prepare('SELECT email,display_name,photo_url,status,requested_at FROM admin_applications WHERE lower(email)=?')
+      .bind(identity.email).first<{ email: string; display_name: string | null; photo_url: string | null; status: 'pending' | 'approved'; requested_at: number }>();
+    return json({ ok: true, application: application && {
+      email: application.email, displayName: application.display_name || '', photoUrl: application.photo_url || '',
+      status: application.status, requestedAt: application.requested_at,
+    } });
   }
 
   if (path === '/auth/password' && method === 'PUT') {
@@ -547,6 +564,50 @@ export async function handleD1Api(request: Request, env: Env): Promise<Response>
         .bind(email, email, role, Date.now(), JSON.stringify({ id: email, email, role, createdAt: Date.now() })).run();
       return json({ ok: true }, 201);
     } catch { return error('البريد أو اسم المستخدم مسجل مسبقًا.', 409); }
+  }
+
+  if (path === '/data/admin-applications' && method === 'GET') {
+    const user = await requireSuperAdmin(request, env);
+    if (isResponse(user)) return user;
+    const { results = [] } = await env.DB.prepare(`SELECT email,display_name,photo_url,requested_at
+      FROM admin_applications WHERE status='pending' ORDER BY requested_at ASC`).all<{
+      email: string; display_name: string | null; photo_url: string | null; requested_at: number;
+    }>();
+    return json(results.map((row) => ({ email: row.email, displayName: row.display_name || '', photoUrl: row.photo_url || '', requestedAt: row.requested_at })));
+  }
+
+  const applicationMatch = path.match(/^\/data\/admin-applications\/([^/]+)\/approve$/);
+  if (applicationMatch && method === 'POST') {
+    const user = await requireSuperAdmin(request, env);
+    if (isResponse(user)) return user;
+    const email = normalizeEmail(decodeURIComponent(applicationMatch[1]));
+    const application = await env.DB.prepare(`SELECT email,firebase_uid,display_name,photo_url,status
+      FROM admin_applications WHERE lower(email)=? LIMIT 1`).bind(email).first<{
+      email: string; firebase_uid: string; display_name: string | null; photo_url: string | null; status: 'pending' | 'approved';
+    }>();
+    if (!application || application.status !== 'pending') return error('طلب الإشراف غير موجود أو سبق التعامل معه.', 404);
+
+    const baseUsername = application.email.split('@')[0].toLowerCase().replace(/[^a-z0-9_.-]/g, '').slice(0, 40) || 'admin';
+    let username = baseUsername;
+    let suffix = 1;
+    while (await env.DB.prepare('SELECT 1 AS found FROM auth_users WHERE lower(username)=? LIMIT 1').bind(username).first()) {
+      const tail = String(suffix++);
+      username = `${baseUsername.slice(0, 40 - tail.length - 1)}-${tail}`;
+    }
+    const now = Date.now();
+    const batch = (env.DB as D1Database & {
+      batch: (statements: ReturnType<D1Database['prepare']>[]) => Promise<unknown>;
+    }).batch.bind(env.DB);
+    await batch([
+      env.DB.prepare(`INSERT INTO auth_users(email,username,role,password_hash,password_salt,password_iterations,password_algorithm,must_change_password,firebase_allowed,created_at,updated_at)
+        VALUES(?,?, 'admin',NULL,NULL,NULL,NULL,0,1,?,?)`).bind(application.email, username, now, now),
+      env.DB.prepare(`INSERT INTO admins(id,email,role,created_at,payload) VALUES(?,?,'admin',?,?)
+        ON CONFLICT(id) DO UPDATE SET email=excluded.email,role='admin',created_at=excluded.created_at,payload=excluded.payload`)
+        .bind(application.email, application.email, now, JSON.stringify({ id: application.email, email: application.email, username, role: 'admin', createdAt: now })),
+      env.DB.prepare(`UPDATE admin_applications SET status='approved',reviewed_at=?,reviewed_by=? WHERE lower(email)=? AND status='pending'`)
+        .bind(now, user.email, application.email),
+    ]);
+    return json({ ok: true, email: application.email, username });
   }
 
   const adminMatch = path.match(/^\/data\/admins\/([^/]+)(?:\/(password|role))?$/);

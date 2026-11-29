@@ -53,9 +53,23 @@ for (const [id, value] of docs.settings.map((item) => [item.id || item.key, item
   if (!id) continue;
   statements.push(`INSERT INTO settings(id,payload,updated_at) VALUES('${esc(id)}','${json(value)}',${num(value.updatedAt, Date.now())}) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at;`);
 }
+const categorySlugs = new Set();
+let duplicateCategorySlugCount = 0;
 for (const item of docs.categories) {
   if (!item.id) continue;
-  statements.push(`INSERT INTO categories(id,name,slug,sort_order,created_at,payload) VALUES('${esc(item.id)}','${esc(item.name)}','${esc(item.slug)}',${num(item.sortOrder,999)},${num(item.createdAt)},'${json(item)}') ON CONFLICT(id) DO UPDATE SET name=excluded.name,slug=excluded.slug,sort_order=excluded.sort_order,created_at=excluded.created_at,payload=excluded.payload;`);
+  const originalSlug = String(item.slug || '').trim();
+  const baseSlug = originalSlug || `category-${item.id}`;
+  let slug = baseSlug;
+  if (categorySlugs.has(slug)) {
+    duplicateCategorySlugCount++;
+    const suffix = String(item.id).slice(-6).toLowerCase();
+    slug = `${baseSlug}-${suffix}`;
+    let collision = 2;
+    while (categorySlugs.has(slug)) slug = `${baseSlug}-${suffix}-${collision++}`;
+  }
+  categorySlugs.add(slug);
+  const normalized = slug === originalSlug ? item : { ...item, ...(originalSlug ? { sourceSlug: originalSlug } : {}), slug };
+  statements.push(`INSERT INTO categories(id,name,slug,sort_order,created_at,payload) VALUES('${esc(item.id)}','${esc(item.name)}','${esc(slug)}',${num(item.sortOrder,999)},${num(item.createdAt)},'${json(normalized)}') ON CONFLICT(id) DO UPDATE SET name=excluded.name,slug=excluded.slug,sort_order=excluded.sort_order,created_at=excluded.created_at,payload=excluded.payload;`);
 }
 for (const item of docs.lectures) {
   if (!item.id) continue;
@@ -89,6 +103,7 @@ for (const item of docs.admins) {
 
 console.log('Firestore export preview (read only)');
 console.table(Object.entries(docs).map(([collection, records]) => ({ collection, records: records.length })));
+if (duplicateCategorySlugCount) console.log(`Made ${duplicateCategorySlugCount} duplicate category URL(s) unique using a stable document-ID suffix.`);
 console.log(`Prepared ${statements.length} idempotent SQL statements. Admin password fields are removed from payloads; only salted PBKDF2 hashes enter D1.`);
 if (!apply) {
   console.log('Dry run only. Review the export and counts, then pass --apply to write to the configured D1 database.');
