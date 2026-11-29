@@ -24,6 +24,9 @@ import {
   d1Session,
   d1Logout,
   d1FirebaseLogin,
+  getAdminApplications,
+  approveAdminApplication,
+  type AdminApplication,
   changeMyD1Password,
   isFirebaseConfigured,
   getCategories,
@@ -39,7 +42,7 @@ import {
 } from '../../lib/archiveUpload';
 import { auth } from '../../lib/firebase/config';
 import { uploadAudioToR2 } from '../../lib/r2Upload';
-import { GoogleAuthProvider, signInWithEmailAndPassword, signInWithPopup, signOut } from 'firebase/auth';
+import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import Toast from '../../components/Toast';
 import AccessibilityWidget from '../../components/AccessibilityWidget';
 import ThemeToggle from '../../components/ThemeToggle';
@@ -68,7 +71,8 @@ import {
   Pencil,
   X,
   Key,
-  Music
+  Music,
+  UserCheck
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -119,7 +123,10 @@ export default function AdminDashboard() {
   const [loginError, setLoginError] = useState('');
 
   // --- Active Tab ---
-  const [activeTab, setActiveTab] = useState<'general' | 'prayer' | 'announcements' | 'lectures' | 'admins' | 'categories'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'prayer' | 'announcements' | 'lectures' | 'admins' | 'categories' | 'applications'>('general');
+  const [pendingApplication, setPendingApplication] = useState<AdminApplication | null>(null);
+  const [adminApplications, setAdminApplications] = useState<AdminApplication[]>([]);
+  const [approvingEmail, setApprovingEmail] = useState<string | null>(null);
 
   // --- Settings States ---
   const [general, setGeneral] = useState<GeneralSettings | null>(null);
@@ -190,11 +197,12 @@ export default function AdminDashboard() {
 
 
 
-  // The D1 session cookie is the primary source of administrator identity.
+  // D1 decides admin access. A persisted Google identity is exchanged again so pending
+  // applicants return to their waiting screen after closing and reopening the browser.
   useEffect(() => {
     let active = true;
-    d1Session().then(({ user }) => {
-      if (!active) return;
+    const applyUser = (user: { email: string; role: 'super_admin' | 'admin'; mustChangePassword?: boolean }) => {
+      setPendingApplication(null);
       setIsLoggedIn(true);
       setCurrentAdminEmail(user.email);
       setCurrentAdminRole(user.role);
@@ -202,12 +210,34 @@ export default function AdminDashboard() {
         setPasswordChangeRequired(true);
         setIsChangingPasswordModalOpen(true);
       }
-    }).catch(() => {
-      if (!active) return;
-      setIsLoggedIn(false);
-      setCurrentAdminEmail('');
-      setCurrentAdminRole('admin');
-    }).finally(() => { if (active) setAuthChecking(false); });
+    };
+    const restore = async () => {
+      try {
+        const { user } = await d1Session();
+        if (active) applyUser(user);
+      } catch {
+        if (!active) return;
+        setIsLoggedIn(false);
+        setCurrentAdminEmail('');
+        setCurrentAdminRole('admin');
+        const firebaseUser = await new Promise<import('firebase/auth').User | null>((resolve) => {
+          let unsubscribe: (() => void) | undefined;
+          unsubscribe = onAuthStateChanged(auth, (user) => { unsubscribe?.(); resolve(user); });
+        });
+        if (!active || !firebaseUser) return;
+        try {
+          const result = await d1FirebaseLogin(await firebaseUser.getIdToken());
+          if (!active) return;
+          if ('application' in result) setPendingApplication(result.application);
+          else applyUser(result.user);
+        } catch (error) {
+          console.error('Could not restore Google admin application:', error);
+        }
+      } finally {
+        if (active) setAuthChecking(false);
+      }
+    };
+    void restore();
     return () => { active = false; };
   }, []);
 
@@ -326,40 +356,24 @@ export default function AdminDashboard() {
     }
   };
 
-  // Firebase/Google remains an optional identity provider; D1 still decides who is an admin.
-  const handleFirebaseEmailLogin = async () => {
-    setLoginError('');
-    if (!isFirebaseConfigured()) return setLoginError('تسجيل Firebase الاختياري غير مهيأ.');
-    if (!username.includes('@') || !password) return setLoginError('أدخل بريد حساب Firebase وكلمة مروره.');
-    setIsLoggingIn(true);
-    try {
-      const result = await withTimeout(signInWithEmailAndPassword(auth, username.trim(), password), LOGIN_TIMEOUT_MS,
-        'انتهت مهلة تسجيل الدخول عبر Firebase.');
-      const { user } = await d1FirebaseLogin(await result.user.getIdToken());
-      applyD1User(user);
-      setSuccessMsg('تم تسجيل الدخول عبر Firebase والتحقق من صلاحيتك في D1.');
-    } catch (e: any) {
-      setLoginError(e.message || 'تعذر تسجيل الدخول عبر Firebase.');
-    } finally {
-      setIsLoggingIn(false);
-    }
-  };
-
   const handleGoogleLogin = async () => {
     setLoginError('');
     if (!isFirebaseConfigured()) return setLoginError('تسجيل Firebase الاختياري غير مهيأ.');
     setIsLoggingIn(true);
     try {
       const provider = new GoogleAuthProvider();
-      const result = await withTimeout(
-        signInWithPopup(auth, provider),
-        LOGIN_TIMEOUT_MS,
-        "انتهت مهلة تسجيل الدخول عبر Google. يرجى المحاولة مرة أخرى."
-      );
+      // Do not time out the popup: the user may take longer than a few seconds
+      // to choose an account or complete Google's consent flow.
+      const result = await signInWithPopup(auth, provider);
       
-      const { user } = await d1FirebaseLogin(await result.user.getIdToken());
-      applyD1User(user);
-      setSuccessMsg(`أهلاً بك، تم تسجيل الدخول بنجاح عبر Google!`);
+      const d1Result = await d1FirebaseLogin(await result.user.getIdToken());
+      if ('application' in d1Result) {
+        setPendingApplication(d1Result.application);
+        setLoginError('');
+        return;
+      }
+      applyD1User(d1Result.user);
+      setSuccessMsg('تم تسجيل الدخول بنجاح عبر Google.');
     } catch (e: any) {
       console.error(e);
       if (e.code === 'auth/popup-closed-by-user') {
@@ -373,6 +387,50 @@ export default function AdminDashboard() {
       setIsLoggingIn(false);
     }
   };
+
+  const handleRefreshApplication = async () => {
+    const firebaseUser = auth.currentUser;
+    if (!firebaseUser) {
+      await handleGoogleLogin();
+      return;
+    }
+    setIsLoggingIn(true);
+    setLoginError('');
+    try {
+      const result = await d1FirebaseLogin(await firebaseUser.getIdToken(true));
+      if ('application' in result) {
+        setPendingApplication(result.application);
+        return;
+      }
+      applyD1User(result.user);
+      setSuccessMsg('تمت الموافقة على طلبك، يمكنك الآن الدخول.');
+    } catch (error: any) {
+      setLoginError(error.message || 'تعذر تحديث حالة الطلب.');
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const refreshAdminApplications = async () => {
+    try { setAdminApplications(await getAdminApplications()); }
+    catch (error) { console.error('Failed loading admin applications:', error); }
+  };
+
+  const handleApproveApplication = async (email: string) => {
+    setApprovingEmail(email);
+    try {
+      await approveAdminApplication(email);
+      setAdminApplications((applications) => applications.filter((application) => application.email !== email));
+      setSuccessMsg(`تمت الموافقة على طلب ${email}.`);
+      await getAdmins().then(setAdmins);
+    } catch (error: any) {
+      setErrorMsg(error.message || 'تعذرت الموافقة على الطلب.');
+    } finally { setApprovingEmail(null); }
+  };
+
+  useEffect(() => {
+    if (isLoggedIn && currentAdminRole === 'super_admin') void refreshAdminApplications();
+  }, [isLoggedIn, currentAdminRole]);
 
   // Handle Sign Out
   const handleLogout = async () => {
@@ -926,6 +984,36 @@ export default function AdminDashboard() {
     );
   }
 
+  if (pendingApplication && !isLoggedIn) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-zinc-100 p-4 dark:bg-zinc-950" dir="rtl">
+        <section className="w-full max-w-md rounded-3xl border border-zinc-200 bg-white p-8 text-center shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
+          <img src="/logo.png" alt="شعار مسجد سيد المرسلين" className="mx-auto h-16 w-16 rounded-2xl border border-zinc-200 bg-white object-contain p-1.5 dark:border-zinc-700 dark:bg-zinc-800" />
+          <div className="mx-auto mt-6 flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400">
+            <Timer className="h-7 w-7" />
+          </div>
+          <h1 className="mt-4 text-2xl font-black text-zinc-900 dark:text-white">طلبك قيد المراجعة</h1>
+          <p className="mt-3 text-sm leading-7 text-zinc-600 dark:text-zinc-300">
+            أرسلنا طلب الإشراف للإدارة. ستبقى هذه الصفحة ظاهرة حتى تتم الموافقة على طلبك.
+          </p>
+          <p className="mt-4 rounded-xl bg-zinc-50 px-3 py-2 text-sm font-semibold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200" dir="ltr">
+            {pendingApplication.email}
+          </p>
+          {loginError && <p className="mt-4 text-sm text-red-600 dark:text-red-400">{loginError}</p>}
+          <button
+            type="button"
+            onClick={handleRefreshApplication}
+            disabled={isLoggingIn}
+            className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white transition hover:bg-emerald-800 disabled:opacity-60"
+          >
+            {isLoggingIn ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}
+            <span>{isLoggingIn ? 'جارٍ التحقق...' : 'تحديث حالة الطلب'}</span>
+          </button>
+        </section>
+      </div>
+    );
+  }
+
   // --- RENDER LOGIN IF NOT AUTHENTICATED ---
   if (!isLoggedIn) {
     return (
@@ -994,17 +1082,7 @@ export default function AdminDashboard() {
 
             {isFirebaseConfigured() && (
               <>
-                <div className="relative my-2 flex py-1 items-center">
-                  <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800"></div>
-                  <span className="flex-shrink mx-3 text-[10px] font-bold text-zinc-400 uppercase">دخول بديل مرتبط بـ D1</span>
-                  <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800"></div>
-                </div>
-
-                <button type="button" onClick={handleFirebaseEmailLogin} disabled={isLoggingIn}
-                  className="w-full rounded-xl border border-zinc-200 bg-white py-3 text-sm font-semibold text-zinc-700 shadow-sm hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-900 disabled:opacity-60">
-                  دخول اختياري بحساب Firebase وبريده
-                </button>
-
+                <div className="my-1 flex items-center gap-3 text-xs text-zinc-400"><span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" /><span>أو</span><span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" /></div>
                 <button
                   type="button"
                   onClick={handleGoogleLogin}
@@ -1019,16 +1097,11 @@ export default function AdminDashboard() {
                       <path d="M12,6.12c1.29,0 2.45,0.44 3.36,1.31l2.52,-2.52C16.37,3.48 14.38,2.7 12,2.7c-4.31,0 -8.1,2.74 -9.62,6.13l4.16,3.23C7.31,7.84 9.46,6.12 12,6.12z" fill="#EA4335" />
                     </g>
                   </svg>
-                  <span>دخول اختياري عبر Google</span>
+                  <span>المتابعة باستخدام Google</span>
                 </button>
               </>
             )}
           </form>
-
-          {/* Firebase configuration info */}
-          <div className="mt-6 pt-5 border-t border-zinc-100 dark:border-zinc-800/80 text-[10px] text-zinc-400 dark:text-zinc-500 text-center leading-relaxed">
-            <p>تُدار الحسابات والصلاحيات في D1. يمكن لحسابات Firebase المعتمدة في D1 استخدامها كخيار دخول إضافي.</p>
-          </div>
         </div>
       </div>
     );
@@ -1187,6 +1260,16 @@ export default function AdminDashboard() {
             <Users className="w-4 h-4" />
             <span>إدارة المشرفين</span>
           </button>
+          {currentAdminRole === 'super_admin' && (
+            <button
+              onClick={() => { setActiveTab('applications'); void refreshAdminApplications(); }}
+              className={`flex items-center gap-3 rounded-xl px-4 py-3 text-sm font-semibold transition-all ${activeTab === 'applications' ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/10' : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200'}`}
+            >
+              <UserCheck className="h-4 w-4" />
+              <span className="flex-1 text-right">طلبات الإشراف</span>
+              {adminApplications.length > 0 && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">{adminApplications.length}</span>}
+            </button>
+          )}
         </nav>
 
         {/* Sidebar Footer Controls */}
@@ -2182,6 +2265,42 @@ export default function AdminDashboard() {
               ) : (
                 <div className="p-8 text-center text-zinc-500">لا توجد تصنيفات معرفة بعد.</div>
               )}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'applications' && currentAdminRole === 'super_admin' && (
+          <div className="animate-fade-in flex flex-col gap-6">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h3 className="text-xl font-extrabold text-zinc-900 dark:text-white">طلبات الإشراف</h3>
+                <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">لن يتمكن مقدم الطلب من دخول لوحة الإدارة حتى توافق عليه.</p>
+              </div>
+              <button onClick={() => void refreshAdminApplications()} className="rounded-xl border border-zinc-200 px-3 py-2 text-xs font-bold text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800">تحديث</button>
+            </div>
+            <div className="overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+              {adminApplications.length === 0 ? (
+                <div className="p-10 text-center text-sm text-zinc-500">لا توجد طلبات معلّقة حاليًا.</div>
+              ) : adminApplications.map((application) => (
+                <div key={application.email} className="flex flex-col gap-4 border-b border-zinc-100 p-5 last:border-0 dark:border-zinc-800 sm:flex-row sm:items-center">
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    {application.photoUrl ? <img src={application.photoUrl} alt="" className="h-11 w-11 rounded-full object-cover" /> : <div className="flex h-11 w-11 items-center justify-center rounded-full bg-zinc-100 font-bold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">{(application.displayName || application.email).slice(0, 1).toUpperCase()}</div>}
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-bold text-zinc-900 dark:text-white">{application.displayName || 'مستخدم Google'}</p>
+                      <p className="truncate text-xs text-zinc-500" dir="ltr">{application.email}</p>
+                      <p className="mt-1 text-[10px] text-zinc-400">تاريخ الطلب: {new Date(application.requestedAt).toLocaleString('ar', { dateStyle: 'medium', timeStyle: 'short' })}</p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => void handleApproveApplication(application.email)}
+                    disabled={approvingEmail === application.email}
+                    className="flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                  >
+                    {approvingEmail === application.email ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                    الموافقة وإضافة كمشرف
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
         )}

@@ -1,7 +1,7 @@
 import { getFileExtension } from './archiveUpload';
 
 const MAX_AUDIO_BYTES = 100 * 1024 * 1024;
-const UPLOAD_URL_TTL_MS = 5 * 60 * 1000;
+const UPLOAD_URL_TTL_MS = 60 * 60 * 1000;
 const MIME_BY_EXTENSION: Record<string, string> = {
   mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg',
   oga: 'audio/ogg', opus: 'audio/opus', aac: 'audio/aac', flac: 'audio/flac',
@@ -53,8 +53,8 @@ export async function uploadAudioToR2(file: File, onProgress?: (percent: number)
         reject(new Error(describeR2Response(xhr.status, xhr.responseText || '')));
       }
     };
-    xhr.onerror = () => reject(new Error('تعذر استلام رد من R2. غالبًا منع CORS الاتصال؛ تحقق أن إعدادات CORS في bucket تسمح بـ PUT وContent-Type لنطاق الموقع.'));
-    xhr.ontimeout = () => reject(new Error('استغرق رفع الملف وقتًا أطول من صلاحية رابط الرفع. أعد المحاولة مع اتصال أكثر استقرارًا.'));
+    xhr.onerror = () => reject(new Error('لم يكتمل تأكيد R2 للرفع. قد يكون رابط الرفع انتهت صلاحيته أو رفض R2 الطلب، وقد يخفي CORS تفاصيل الرفض. جرّب مجددًا؛ وإذا تكرر افحص طلب PUT في Network لمعرفة رمز الاستجابة.'));
+    xhr.ontimeout = () => reject(new Error('تجاوز الرفع ساعة. أعد المحاولة مع اتصال أكثر استقرارًا.'));
     xhr.onabort = () => reject(new DOMException('تم إلغاء الرفع.', 'AbortError'));
     signal?.addEventListener('abort', () => xhr.abort(), { once: true });
     xhr.send(file);
