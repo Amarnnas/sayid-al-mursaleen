@@ -6,7 +6,7 @@ The site now reads and writes content through Cloudflare D1. The media Worker va
 
 - D1 stores mosque settings, announcements, lectures, categories, admin identities, password hashes, and sessions.
 - Passwords are salted PBKDF2-HMAC-SHA256 hashes with 600,000 iterations. Temporary/imported weak passwords require a change before any admin operation.
-- R2 stores audio objects. The app stores their public URL/key in the lecture record.
+- R2 stores audio objects and announcement images. The app stores their public URLs/keys in the lecture and announcement records; announcement images support JPG, PNG, and WebP up to 10 MB.
 - Firebase is only used when optional login is configured. It is no longer the content database or the source of admin permissions.
 
 ## Apply D1 migrations
@@ -68,7 +68,7 @@ Set these Worker secrets for the `sayid-al-mursaleen-media` Worker:
 
 The R2 account ID and bucket name are configured in `worker/wrangler.jsonc`. For Vercel, set `NEXT_PUBLIC_MEDIA_WORKER_URL` to the deployed media Worker URL. Set `NEXT_PUBLIC_R2_MEDIA_BASE_URL` to the public R2 domain if one is configured. Firebase `NEXT_PUBLIC_FIREBASE_*` values are only needed for optional email/Google login; omit them to use D1 username/email and password only.
 
-Configure R2 CORS for the site's exact origins with `GET`, `HEAD`, and `PUT`; allow the `Content-Type` request header. The R2 bucket must have a public custom domain (or another enabled public delivery route) for audio playback.
+Configure R2 CORS for the site's exact origins with `GET`, `HEAD`, and `PUT`; allow the `Content-Type` request header. The R2 bucket must have a public custom domain (or another enabled public delivery route) for audio playback and announcement images.
 
 ## Deploy and verify
 

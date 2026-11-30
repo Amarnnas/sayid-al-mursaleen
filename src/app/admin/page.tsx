@@ -41,7 +41,7 @@ import {
   getFileExtension
 } from '../../lib/archiveUpload';
 import { auth } from '../../lib/firebase/config';
-import { uploadAudioToR2 } from '../../lib/r2Upload';
+import { uploadAnnouncementImageToR2, uploadAudioToR2 } from '../../lib/r2Upload';
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import Toast from '../../components/Toast';
 import AccessibilityWidget from '../../components/AccessibilityWidget';
@@ -72,7 +72,8 @@ import {
   X,
   Key,
   Music,
-  UserCheck
+  UserCheck,
+  Upload
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -141,6 +142,10 @@ export default function AdminDashboard() {
   
   // --- Form Insertion States ---
   const [newAnn, setNewAnn] = useState({ title: '', content: '', imageUrl: '' });
+  const [announcementImageFile, setAnnouncementImageFile] = useState<File | null>(null);
+  const [announcementImageUploading, setAnnouncementImageUploading] = useState(false);
+  const [announcementImageProgress, setAnnouncementImageProgress] = useState(0);
+  const announcementImageInputRef = useRef<HTMLInputElement>(null);
   const [newLec, setNewLec] = useState({
     title: '',
     sheikh: defaultSheikhName,
@@ -605,23 +610,46 @@ export default function AdminDashboard() {
       setErrorMsg("يرجى ملء العنوان ونص الإعلان.");
       return;
     }
+    if (announcementImageUploading) return;
+    setAnnouncementImageUploading(true);
+    setAnnouncementImageProgress(0);
     try {
+      let imageUrl = newAnn.imageUrl;
+      if (announcementImageFile) {
+        const upload = await uploadAnnouncementImageToR2(announcementImageFile, setAnnouncementImageProgress);
+        imageUrl = upload.url;
+        setNewAnn(prev => ({ ...prev, imageUrl }));
+        setAnnouncementImageFile(null);
+        if (announcementImageInputRef.current) announcementImageInputRef.current.value = '';
+      }
       await addAnnouncement({
         title: newAnn.title,
         content: newAnn.content,
-        imageUrl: newAnn.imageUrl || "",
+        imageUrl: imageUrl || "",
         createdAt: Date.now(),
         isActive: true
       });
       setSuccessMsg("تم نشر الإعلان الجديد بنجاح!");
       setNewAnn({ title: '', content: '', imageUrl: '' });
+      setAnnouncementImageFile(null);
+      if (announcementImageInputRef.current) announcementImageInputRef.current.value = '';
       // Reload announcements list
       const updated = await getAnnouncements(false);
       setAnnouncements(updated);
     } catch (e) {
       console.error(e);
-      setErrorMsg("فشل إضافة الإعلان. يرجى المحاولة مرة أخرى.");
+      setErrorMsg(e instanceof Error ? e.message : "فشل إضافة الإعلان. يرجى المحاولة مرة أخرى.");
+    } finally {
+      setAnnouncementImageUploading(false);
+      setAnnouncementImageProgress(0);
     }
+  };
+
+  const handleClearAnnouncementImage = () => {
+    setAnnouncementImageFile(null);
+    setNewAnn(prev => ({ ...prev, imageUrl: '' }));
+    setAnnouncementImageProgress(0);
+    if (announcementImageInputRef.current) announcementImageInputRef.current.value = '';
   };
 
   // Toggle announcement active status
@@ -1633,14 +1661,36 @@ export default function AdminDashboard() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 dark:text-zinc-400">رابط صورة توضيحية (اختياري)</label>
-                  <input 
-                    type="url" 
-                    placeholder="رابط الصورة المباشر"
-                    value={newAnn.imageUrl}
-                    onChange={e => setNewAnn({ ...newAnn, imageUrl: e.target.value })}
-                    className="w-full rounded-xl border border-zinc-200 px-4 py-2.5 text-xs focus:border-emerald-600 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950"
+                  <label htmlFor="announcement-image" className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 dark:text-zinc-400">صورة الإعلان (اختياري)</label>
+                  <input
+                    ref={announcementImageInputRef}
+                    id="announcement-image"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                    disabled={announcementImageUploading}
+                    onChange={e => {
+                      setAnnouncementImageFile(e.target.files?.[0] || null);
+                      setNewAnn(prev => ({ ...prev, imageUrl: '' }));
+                    }}
+                    className="w-full rounded-xl border border-zinc-200 px-4 py-2.5 text-xs file:mr-2 file:rounded-lg file:border-0 file:bg-emerald-50 file:px-3 file:py-1.5 file:font-semibold file:text-emerald-700 focus:border-emerald-600 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:file:bg-emerald-950 dark:file:text-emerald-300"
                   />
+                  <p className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">JPG أو PNG أو WebP، بحد أقصى 10 ميغابايت. تُرفع الصورة مباشرة إلى R2 عند نشر الإعلان.</p>
+                  {announcementImageFile && (
+                    <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
+                      <span className="truncate">{announcementImageFile.name} · {formatBytes(announcementImageFile.size)}</span>
+                      <button type="button" onClick={handleClearAnnouncementImage} disabled={announcementImageUploading} className="shrink-0 rounded-lg p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-50 dark:hover:bg-zinc-800" aria-label="إزالة الصورة المختارة">
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
+                  {announcementImageUploading && announcementImageFile && (
+                    <div className="mt-2">
+                      <div className="h-1.5 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
+                        <div className="h-full rounded-full bg-emerald-600 transition-all" style={{ width: `${announcementImageProgress}%` }} />
+                      </div>
+                      <p className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">جاري رفع الصورة... {announcementImageProgress}%</p>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1659,10 +1709,11 @@ export default function AdminDashboard() {
               <div className="flex justify-end mt-2">
                 <button 
                   type="submit" 
-                  className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-md transition-colors"
+                  disabled={announcementImageUploading}
+                  className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60 text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-md transition-colors"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>نشر الإعلان</span>
+                  {announcementImageUploading ? <Upload className="w-4 h-4 animate-pulse" /> : <Plus className="w-4 h-4" />}
+                  <span>{announcementImageUploading ? 'جاري الرفع والنشر...' : 'نشر الإعلان'}</span>
                 </button>
               </div>
             </form>
@@ -1742,7 +1793,7 @@ export default function AdminDashboard() {
                 {/* R2 Upload — primary audio source */}
                 <div className="md:col-span-2">
                   <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 dark:text-zinc-400">
-                    الملف الصوتي <span className="text-emerald-600">(يُرفع إلى Cloudflare R2)</span>
+                    الملف الصوتي
                   </label>
                   {!uploadFile ? (
                     <label
@@ -1768,7 +1819,7 @@ export default function AdminDashboard() {
                       </span>
                       <div>
                         <p className="text-xs font-bold text-zinc-700 dark:text-zinc-300">اضغط لاختيار ملف صوتي</p>
-                        <p className="text-[9px] text-zinc-400 mt-0.5">سيُرفع الملف مباشرة إلى Cloudflare R2 ويُضاف رابطه تلقائياً</p>
+                        <p className="text-[9px] text-zinc-400 mt-0.5">سيُرفع الملف تلقائيًا ويُضاف إلى المحاضرة</p>
                       </div>
                     </label>
                   ) : (
@@ -1782,7 +1833,7 @@ export default function AdminDashboard() {
                             <p className="text-[11px] font-bold text-zinc-800 dark:text-zinc-200 truncate" dir="ltr">{uploadFile.name}</p>
                             <p className="text-[9px] text-zinc-400">
                               {formatBytes(uploadFile.size)}
-                              {newLec.mp3Url && ' • تم الرفع إلى R2 ✓'}
+                              {newLec.mp3Url && ' • تم الرفع ✓'}
                             </p>
                           </div>
                         </div>
@@ -1914,7 +1965,7 @@ export default function AdminDashboard() {
                   <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5 dark:text-zinc-400">رابط الصوت MP3 مباشر (اختياري)</label>
                   <input 
                     type="url" 
-                    placeholder="رابط صوت مباشر (MP3 أو رابط R2)..."
+                    placeholder="رابط ملف صوتي مباشر..."
                     value={newLec.mp3Url}
                     onChange={e => setNewLec({ ...newLec, mp3Url: e.target.value })}
                     className="w-full rounded-xl border border-zinc-200 px-4 py-2.5 text-xs focus:border-emerald-600 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950"
