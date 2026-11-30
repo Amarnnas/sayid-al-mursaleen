@@ -35,6 +35,7 @@ import Link from 'next/link'
 import AccessibilityWidget from '../../../components/AccessibilityWidget'
 import ThemeToggle from '../../../components/ThemeToggle'
 import Toast from '../../../components/Toast'
+import YouTubePlayer from '../../../components/YouTubePlayer'
 
 type Props = {
   initialLecture: Lecture | null
@@ -418,14 +419,7 @@ export default function LectureDetailClient({
                   </video>
                 )
               ) : videoId ? (
-                <iframe
-                  src={`https://www.youtube.com/embed/${videoId}?autoplay=1&rel=0`}
-                  title={lecture.title}
-                  frameBorder="0"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                  allowFullScreen
-                  className="absolute inset-0 h-full w-full"
-                ></iframe>
+                <YouTubePlayer videoId={videoId} title={lecture.title} />
               ) : (
                 <div className="absolute inset-0 flex h-full w-full flex-col items-center justify-center gap-2 text-zinc-400">
                   <AlertCircle className="w-12 h-12 mb-1" />
