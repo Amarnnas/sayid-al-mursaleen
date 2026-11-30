@@ -33,7 +33,12 @@ import {
   addCategory,
   updateCategory,
   deleteCategory,
-  generateSlug
+  generateSlug,
+  syncYouTubeChannel,
+  importYouTubeVideo,
+  getYouTubeSyncStatus,
+  setLectureVisibility,
+  type YouTubeSyncSummary
 } from '../../lib/d1/db';
 import { GeneralSettings, PrayerSettings, Announcement, Lecture, Admin, Category } from '../../lib/types';
 import {
@@ -73,7 +78,10 @@ import {
   Key,
   Music,
   UserCheck,
-  Upload
+  Upload,
+  RefreshCw
+  ,Eye,
+  EyeOff
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -137,6 +145,10 @@ export default function AdminDashboard() {
   // --- Lists States ---
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [lectures, setLectures] = useState<Lecture[]>([]);
+  const [youtubeVideoUrl, setYoutubeVideoUrl] = useState('');
+  const [youtubeBusy, setYoutubeBusy] = useState(false);
+  const [youtubeSyncStatus, setYoutubeSyncStatus] = useState<Awaited<ReturnType<typeof getYouTubeSyncStatus>> | null>(null);
+  const [youtubeSyncResult, setYoutubeSyncResult] = useState<YouTubeSyncSummary | null>(null);
   const [admins, setAdmins] = useState<Admin[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   
@@ -292,11 +304,12 @@ export default function AdminDashboard() {
 
       // Fetch lectures
       try {
-        const lecData = await getLectures();
+        const lecData = await getLectures(true);
         setLectures(lecData || []);
       } catch (e) {
         console.error("Failed fetching lectures:", e);
       }
+      try { setYoutubeSyncStatus(await getYouTubeSyncStatus()); } catch { /* available after the Worker deployment */ }
 
       // Fetch admins
       try {
@@ -419,6 +432,41 @@ export default function AdminDashboard() {
   const refreshAdminApplications = async () => {
     try { setAdminApplications(await getAdminApplications()); }
     catch (error) { console.error('Failed loading admin applications:', error); }
+  };
+
+  const handleYouTubeSync = async () => {
+    setYoutubeBusy(true);
+    setYoutubeSyncResult(null);
+    try {
+      const result = await syncYouTubeChannel();
+      setYoutubeSyncResult(result);
+      setLectures(await getLectures(true));
+      setYoutubeSyncStatus(await getYouTubeSyncStatus());
+      if (result.ok) setSuccessMsg(`اكتملت المزامنة: ${result.importedCount} جديد، ${result.updatedCount} محدّث، ${result.skippedCount} متجاوز.`);
+      else setErrorMsg(result.errors.join(' '));
+    } catch (error) { setErrorMsg(error instanceof Error ? error.message : 'تعذرت مزامنة قناة YouTube.'); }
+    finally { setYoutubeBusy(false); }
+  };
+
+  const handleYouTubeImport = async () => {
+    setYoutubeBusy(true);
+    try {
+      const result = await importYouTubeVideo(youtubeVideoUrl);
+      setLectures(await getLectures(true));
+      setYoutubeSyncStatus(await getYouTubeSyncStatus());
+      setYoutubeVideoUrl('');
+      setSuccessMsg(result.message || 'تم استيراد الفيديو.');
+    } catch (error) { setErrorMsg(error instanceof Error ? error.message : 'تعذر استيراد الفيديو.'); }
+    finally { setYoutubeBusy(false); }
+  };
+
+  const handleLectureVisibility = async (lecture: Lecture) => {
+    const visibility = lecture.visibility === 'hidden' ? 'public' : 'hidden';
+    try {
+      await setLectureVisibility(lecture.id, visibility);
+      setLectures((current) => current.map((item) => item.id === lecture.id ? { ...item, visibility } : item));
+      setSuccessMsg(visibility === 'hidden' ? 'تم إخفاء الفيديو من الموقع.' : 'تم إظهار الفيديو في الموقع.');
+    } catch (error) { setErrorMsg(error instanceof Error ? error.message : 'تعذر تحديث ظهور الفيديو.'); }
   };
 
   const handleApproveApplication = async (email: string) => {
@@ -866,7 +914,7 @@ export default function AdminDashboard() {
       setUploadProgress(0);
 
       // Reload lectures list
-      const updated = await getLectures();
+      const updated = await getLectures(true);
       setLectures(updated);
     } catch (e: any) {
       console.error(e);
@@ -1783,6 +1831,28 @@ export default function AdminDashboard() {
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">تسجيل الخطب الأسبوعية والدروس وربطها بقناة يوتيوب المسجد الرسمية.</p>
             </div>
 
+            <section className="rounded-3xl border border-zinc-200/50 bg-white p-5 shadow-sm dark:border-zinc-800/50 dark:bg-zinc-900">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 className="font-bold">مكتبة فيديوهات قناة المسجد</h4>
+                  <p className="mt-1 text-xs text-zinc-500">{youtubeSyncStatus?.channelConfigured ? 'اتصال YouTube API جاهز' : 'انشر Worker بعد إضافة YOUTUBE_API_KEY لتفعيل المزامنة.'}</p>
+                  {youtubeSyncStatus?.lastSyncAt && <p className="mt-1 text-xs text-zinc-500">آخر مزامنة: {new Date(youtubeSyncStatus.lastSyncAt).toLocaleString('ar')}</p>}
+                </div>
+                <button type="button" disabled={youtubeBusy || !youtubeSyncStatus?.channelConfigured} onClick={handleYouTubeSync}
+                  className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">
+                  <RefreshCw className={`h-4 w-4 ${youtubeBusy ? 'animate-spin' : ''}`} /> مزامنة القناة الآن
+                </button>
+              </div>
+              <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                <input value={youtubeVideoUrl} onChange={(event) => setYoutubeVideoUrl(event.target.value)} type="url" dir="ltr"
+                  placeholder="https://www.youtube.com/watch?v=..." className="min-w-0 flex-1 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950" />
+                <button type="button" disabled={youtubeBusy || !youtubeVideoUrl.trim()} onClick={handleYouTubeImport}
+                  className="rounded-xl border border-red-200 px-4 py-2 text-sm font-bold text-red-700 disabled:opacity-50 dark:border-red-900 dark:text-red-300">استيراد فيديو</button>
+              </div>
+              {youtubeSyncResult && <p className="mt-3 text-xs text-zinc-600 dark:text-zinc-300">الجديد {youtubeSyncResult.importedCount} · المحدّث {youtubeSyncResult.updatedCount} · المتجاوز {youtubeSyncResult.skippedCount} · الأخطاء {youtubeSyncResult.errors.length}</p>}
+              {youtubeSyncStatus?.logs?.length ? <div className="mt-3 border-t border-zinc-100 pt-3 text-xs text-zinc-500 dark:border-zinc-800">آخر العمليات: {youtubeSyncStatus.logs.slice(0, 3).map((log) => `${log.syncType} — ${log.status} — ${new Date(log.startedAt).toLocaleString('ar')}`).join(' | ')}</div> : null}
+            </section>
+
             {/* Create/Edit Lecture Form */}
             <form onSubmit={handleAddLecture} className="bg-white dark:bg-zinc-900 border border-zinc-200/50 dark:border-zinc-800/50 rounded-3xl p-6 shadow-sm flex flex-col gap-4">
               <h4 className="font-bold text-sm text-zinc-800 dark:text-zinc-200">
@@ -2137,6 +2207,13 @@ export default function AdminDashboard() {
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                        <button
+                          onClick={() => handleLectureVisibility(lec)}
+                          className="p-1.5 rounded-lg bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 transition-colors"
+                          title={lec.visibility === 'hidden' ? 'إظهار الفيديو' : 'إخفاء الفيديو'}
+                        >
+                          {lec.visibility === 'hidden' ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                        </button>
                         <button
                           onClick={() => handleEditLecture(lec)}
                           className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600 hover:bg-emerald-100 dark:bg-emerald-950/20 dark:text-emerald-400 transition-colors"

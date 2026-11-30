@@ -16,6 +16,8 @@
  */
 import { handleD1Api } from './d1Api';
 
+export { scheduled } from './youtubeCron';
+
 export interface Env {
   IA_ACCESS_KEY: string;
   IA_SECRET_KEY: string;
@@ -39,7 +41,11 @@ export interface Env {
   FIREBASE_PROJECT_ID?: string;
   FIREBASE_WEB_API_KEY?: string;
   DB?: D1Database;
+  YOUTUBE_API_KEY?: string;
+  YOUTUBE_CHANNEL_HANDLE?: string;
+  YOUTUBE_CHANNEL_ID?: string;
 }
+
 
 const S3_HOST = 's3.us.archive.org';
 const DOWNLOAD_BASE = 'https://archive.org/download';

@@ -15,6 +15,289 @@ const IMAGE_CONTENT_TYPES: Record<string, string> = {
 };
 const encoder = new TextEncoder();
 
+type YouTubeVideo = {
+  id: string;
+  snippet: { title: string; description: string; channelId: string; publishedAt: string;
+    thumbnails?: Record<string, { url: string }>; };
+  contentDetails?: { duration?: string };
+  statistics?: { viewCount?: string };
+  status?: { privacyStatus?: string; embeddable?: boolean };
+};
+type YouTubeMeta = {
+  id: string; title: string; description: string; channelId: string;
+  publishedAt: string; thumbnailUrl: string; duration?: string;
+  viewCount?: number; privacyStatus?: string; embeddable?: boolean;
+};
+type SyncCounters = { importedCount: number; updatedCount: number; skippedCount: number; errors: string[] };
+
+function youtubeErrorMessage(reason: string): string {
+  if (reason === 'quotaExceeded' || reason === 'dailyLimitExceeded') return 'انتهت حصة YouTube API اليومية.';
+  if (reason === 'videoNotFound') return 'الفيديو غير موجود أو غير متاح عبر API.';
+  if (reason === 'keyInvalid') return 'مفتاح YouTube API غير صالح.';
+  if (reason === 'channelNotFound') return 'لم يتم العثور على قناة المسجد.';
+  return 'تعذر الاتصال بخدمة YouTube. حاول لاحقاً.';
+}
+
+async function youtubeGet<T>(env: Env, resource: string, params: Record<string, string>): Promise<T> {
+  if (!env.YOUTUBE_API_KEY) throw new Error('youtube:keyInvalid');
+  const url = new URL(`https://www.googleapis.com/youtube/v3/${resource}`);
+  for (const [key, value] of Object.entries({ ...params, key: env.YOUTUBE_API_KEY })) url.searchParams.set(key, value);
+  const response = await fetch(url.toString(), { signal: AbortSignal.timeout(15000) });
+  const body = await response.json().catch(() => ({})) as {
+    error?: { errors?: Array<{ reason?: string }> };
+  } & T;
+  if (!response.ok) {
+    const reason = body.error?.errors?.[0]?.reason || (response.status === 404 ? 'channelNotFound' : 'unknown');
+    throw new Error(`youtube:${reason}`);
+  }
+  return body;
+}
+
+async function discoverYouTubeChannel(env: Env) {
+  const params: Record<string, string> = env.YOUTUBE_CHANNEL_ID
+    ? { part: 'snippet,contentDetails', id: env.YOUTUBE_CHANNEL_ID, maxResults: '1' }
+    : { part: 'snippet,contentDetails', forHandle: (env.YOUTUBE_CHANNEL_HANDLE || '').replace(/^@/, ''), maxResults: '1' };
+  if (!params.id && !params.forHandle) throw new Error('youtube:channelNotFound');
+  const result = await youtubeGet<{ items?: Array<{ id: string; snippet?: { title?: string };
+    contentDetails?: { relatedPlaylists?: { uploads?: string } } }> }>(env, 'channels', params);
+  const channel = result.items?.[0];
+  if (!channel?.id || !channel.contentDetails?.relatedPlaylists?.uploads) throw new Error('youtube:channelNotFound');
+  return { id: channel.id, title: channel.snippet?.title || '', uploadsPlaylistId: channel.contentDetails.relatedPlaylists.uploads };
+}
+
+function metadataFromVideo(video: YouTubeVideo): YouTubeMeta {
+  const duration = video.contentDetails?.duration || undefined;
+  const views = video.statistics?.viewCount;
+  return {
+    id: video.id, title: video.snippet.title, description: video.snippet.description || '',
+    channelId: video.snippet.channelId, publishedAt: video.snippet.publishedAt,
+    thumbnailUrl: video.snippet.thumbnails?.maxres?.url || video.snippet.thumbnails?.standard?.url ||
+      video.snippet.thumbnails?.high?.url || video.snippet.thumbnails?.medium?.url || video.snippet.thumbnails?.default?.url ||
+      `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`,
+    ...(duration ? { duration } : {}), ...(views && Number.isFinite(Number(views)) ? { viewCount: Number(views) } : {}),
+    ...(video.status?.privacyStatus ? { privacyStatus: video.status.privacyStatus } : {}),
+    ...(typeof video.status?.embeddable === 'boolean' ? { embeddable: video.status.embeddable } : {}),
+  };
+}
+
+function validVideoId(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+    const host = url.hostname.toLowerCase().replace(/^www\./, '');
+    let id = '';
+    if (host === 'youtu.be') id = url.pathname.split('/').filter(Boolean)[0] || '';
+    else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com') {
+      if (url.pathname === '/watch') id = url.searchParams.get('v') || '';
+      else {
+        const match = url.pathname.match(/^\/(?:shorts|embed)\/([^/]+)/);
+        id = match?.[1] || '';
+      }
+    }
+    return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+  } catch { return null; }
+}
+
+function slugify(title: string): string {
+  return title.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 55);
+}
+
+async function createSyncLog(env: Env, type: 'cron' | 'manual' | 'import'): Promise<string> {
+  const id = `ys-${crypto.randomUUID()}`;
+  await env.DB!.prepare(`INSERT INTO youtube_sync_logs(id,sync_type,started_at,status) VALUES(?,?,?,'running')`)
+    .bind(id, type, Date.now()).run();
+  return id;
+}
+
+async function finishSyncLog(env: Env, id: string, counters: SyncCounters, failed = false) {
+  const status = failed ? 'failed' : counters.errors.length ? 'partial' : 'success';
+  await env.DB!.prepare(`UPDATE youtube_sync_logs SET completed_at=?,status=?,imported_count=?,updated_count=?,skipped_count=?,error_count=?,error_details=? WHERE id=?`)
+    .bind(Date.now(), status, counters.importedCount, counters.updatedCount, counters.skippedCount,
+      counters.errors.length, JSON.stringify(counters.errors.slice(0, 30)), id).run();
+}
+
+async function fetchVideoDetails(env: Env, ids: string[]): Promise<YouTubeMeta[]> {
+  const output: YouTubeMeta[] = [];
+  for (let offset = 0; offset < ids.length; offset += 50) {
+    const batch = ids.slice(offset, offset + 50);
+    const result = await youtubeGet<{ items?: YouTubeVideo[] }>(env, 'videos', {
+      part: 'snippet,contentDetails,statistics,status', id: batch.join(','), maxResults: '50',
+    });
+    output.push(...(result.items || []).map(metadataFromVideo));
+  }
+  return output;
+}
+
+async function upsertYouTubeLecture(env: Env, meta: YouTubeMeta, source: 'manual' | 'youtube_sync'): Promise<'imported' | 'updated' | 'skipped'> {
+  let existing = await env.DB!.prepare('SELECT id,payload FROM lectures WHERE youtube_video_id=? LIMIT 1')
+    .bind(meta.id).first<{ id: string; payload: string }>();
+  if (!existing) {
+    const legacy = await env.DB!.prepare('SELECT id,payload FROM lectures WHERE youtube_video_id IS NULL').all<{ id: string; payload: string }>();
+    existing = (legacy.results || []).find((row) => {
+      const payload = JSON.parse(row.payload) as Record<string, unknown>;
+      return validVideoId(String(payload.youtubeUrl || '')) === meta.id;
+    }) || null;
+    if (existing) {
+      await env.DB!.prepare('UPDATE lectures SET youtube_video_id=? WHERE id=?').bind(meta.id, existing.id).run();
+    }
+  }
+  const now = Date.now();
+  if (existing) {
+    const old = JSON.parse(existing.payload) as Record<string, unknown>;
+    const externalMetadata = { ...(old.externalMetadata as Record<string, unknown> || {}), ...meta, lastSyncedAt: now };
+    const merged = { ...old, youtubeVideoId: meta.id, youtubeChannelId: meta.channelId,
+      youtubePublishedAt: meta.publishedAt, youtubeDuration: meta.duration,
+      youtubeViewCount: meta.viewCount, externalMetadata };
+    await env.DB!.prepare(`UPDATE lectures SET youtube_video_id=?,payload=? WHERE id=?`)
+      .bind(meta.id, JSON.stringify(merged), existing.id).run();
+    return 'updated';
+  }
+  const id = `lec-yt-${meta.id}`;
+  const slug = `${slugify(meta.title) || 'video'}-${meta.id.slice(-6)}`;
+  const record = {
+    id, youtubeVideoId: meta.id, youtubeChannelId: meta.channelId,
+    title: meta.title, description: meta.description, sheikh: '',
+    youtubeUrl: `https://www.youtube.com/watch?v=${meta.id}`,
+    thumbnailUrl: meta.thumbnailUrl, youtubePublishedAt: meta.publishedAt,
+    youtubeDuration: meta.duration, youtubeViewCount: meta.viewCount,
+    externalMetadata: { ...meta, lastSyncedAt: now },
+    visibility: 'public', sourceType: source === 'manual' ? 'manual' : 'youtube_sync',
+    createdAt: Date.parse(meta.publishedAt) || now, slug, shortSlug: `yt-${meta.id}`,
+    categoryIds: [], views: 0, downloads: 0,
+  };
+  await env.DB!.prepare(`INSERT INTO lectures(id,title,slug,short_slug,created_at,views,downloads,audio_key,archive_url,payload,youtube_video_id,visibility)
+    VALUES(?,?,?,?,?,0,0,NULL,NULL,?,?, 'public')`)
+    .bind(id, record.title, slug, record.shortSlug, record.createdAt, JSON.stringify(record), meta.id).run();
+  await env.DB!.prepare(`INSERT INTO short_links(slug,lecture_id,created_at) VALUES(?,?,?) ON CONFLICT(slug) DO NOTHING`)
+    .bind(record.shortSlug, id, record.createdAt).run();
+  return 'imported';
+}
+
+async function performYouTubeSync(env: Env, syncId: string, type: 'manual' | 'cron', stopAfter?: number) {
+  const counters: SyncCounters = { importedCount: 0, updatedCount: 0, skippedCount: 0, errors: [] };
+  try {
+    const channel = await discoverYouTubeChannel(env);
+    const ids: string[] = [];
+    let pageToken = '';
+    let pages = 0;
+    do {
+      const page = await youtubeGet<{ nextPageToken?: string; items?: Array<{ contentDetails?: { videoId?: string } }> }>(env, 'playlistItems', {
+        part: 'contentDetails', playlistId: channel.uploadsPlaylistId, maxResults: '50', ...(pageToken ? { pageToken } : {}),
+      });
+      for (const item of page.items || []) if (item.contentDetails?.videoId) ids.push(item.contentDetails.videoId);
+      pageToken = page.nextPageToken || '';
+      pages++;
+    } while (pageToken && pages < 20 && ids.length < (stopAfter || 1000));
+    const selectedIds = ids.slice(0, stopAfter || 1000);
+    const details = await fetchVideoDetails(env, selectedIds);
+    for (const meta of details) {
+      if (meta.privacyStatus === 'private' || meta.privacyStatus === 'unlisted' || meta.embeddable === false) {
+        counters.skippedCount++;
+        continue;
+      }
+      try {
+        const result = await upsertYouTubeLecture(env, meta, 'youtube_sync');
+        if (result === 'imported') counters.importedCount++;
+        else if (result === 'updated') counters.updatedCount++;
+        else counters.skippedCount++;
+      } catch { counters.errors.push(`تعذرت معالجة فيديو ${meta.id}.`); }
+    }
+    if (details.length < selectedIds.length) counters.errors.push(`${selectedIds.length - details.length} فيديو غير متاح أو لم يُرجع تفاصيل.`);
+    await finishSyncLog(env, syncId, counters);
+    return { ...counters, channel: { id: channel.id, title: channel.title, uploadsPlaylistId: channel.uploadsPlaylistId } };
+  } catch (cause) {
+    counters.errors.push(youtubeErrorMessage(String(cause).replace(/^Error: youtube:/, '')));
+    await finishSyncLog(env, syncId, counters, true);
+    return { ...counters, channel: null };
+  }
+}
+
+export async function runScheduledYouTubeSync(env: Env): Promise<void> {
+  if (!env.DB || !env.YOUTUBE_API_KEY) return;
+  const syncId = `ys-${crypto.randomUUID()}`;
+  try {
+    await env.DB.prepare(`INSERT INTO youtube_sync_logs(id,sync_type,started_at,status) VALUES(?,'cron',?,'running')`)
+      .bind(syncId, Date.now()).run();
+    await performYouTubeSync(env, syncId, 'cron', 1000);
+  } catch (cause) {
+    console.error('Unable to start YouTube scheduled sync:', cause instanceof Error ? cause.message : 'unknown');
+    try {
+      await env.DB.prepare(`UPDATE youtube_sync_logs SET completed_at=?,status='failed',error_count=1,error_details=? WHERE id=?`)
+        .bind(Date.now(), JSON.stringify(['تعذر بدء المزامنة المجدولة.']), syncId).run();
+    } catch { /* best effort logging only */ }
+  }
+}
+
+async function youtubeRoutes(request: Request, env: Env, path: string, method: string): Promise<Response | null> {
+  const url = new URL(request.url);
+  if (path === '/youtube/status' && method === 'GET') {
+    const user = await requireUser(request, env);
+    if (isResponse(user)) return user;
+    const { results = [] } = await env.DB!.prepare(`SELECT id,sync_type,started_at,completed_at,status,imported_count,updated_count,skipped_count,error_count,error_details
+      FROM youtube_sync_logs ORDER BY started_at DESC LIMIT 20`).all<{
+      id: string; sync_type: string; started_at: number; completed_at: number | null; status: string;
+      imported_count: number; updated_count: number; skipped_count: number; error_count: number; error_details: string | null;
+    }>();
+    const lastCompleted = await env.DB!.prepare(`SELECT completed_at FROM youtube_sync_logs WHERE completed_at IS NOT NULL ORDER BY completed_at DESC LIMIT 1`)
+      .first<{ completed_at: number }>();
+    return json({ channelConfigured: Boolean(env.YOUTUBE_API_KEY && (env.YOUTUBE_CHANNEL_ID || env.YOUTUBE_CHANNEL_HANDLE)),
+      lastSyncAt: lastCompleted?.completed_at || null,
+      logs: results.map((row) => ({ id: row.id, syncType: row.sync_type, startedAt: row.started_at, completedAt: row.completed_at,
+        status: row.status, importedCount: row.imported_count, updatedCount: row.updated_count, skippedCount: row.skipped_count,
+        errorCount: row.error_count, errorDetails: row.error_details ? JSON.parse(row.error_details) : [] })) });
+  }
+
+  if (path === '/youtube/sync' && method === 'POST') {
+    const user = await requireUser(request, env);
+    if (isResponse(user)) return user;
+    const active = await env.DB!.prepare("SELECT id FROM youtube_sync_logs WHERE status='running' LIMIT 1").first<{ id: string }>();
+    if (active) return error('توجد مزامنة أخرى قيد التنفيذ.', 409);
+    const id = await createSyncLog(env, 'manual');
+    const result = await performYouTubeSync(env, id, 'manual', 1000);
+    const lastSyncAt = Date.now();
+    return json({ ok: result.errors.length === 0, ...result, lastSyncAt });
+  }
+
+  if (path === '/youtube/import' && method === 'POST') {
+    const user = await requireUser(request, env);
+    if (isResponse(user)) return user;
+    const body = await readBody<{ url?: string }>(request);
+    const videoId = validVideoId(String(body?.url || '').trim());
+    if (!videoId) return error('أدخل رابط فيديو صحيحاً من YouTube.', 400);
+    const id = await createSyncLog(env, 'import');
+    const counters: SyncCounters = { importedCount: 0, updatedCount: 0, skippedCount: 0, errors: [] };
+    try {
+      const [meta] = await fetchVideoDetails(env, [videoId]);
+      if (!meta) throw new Error('youtube:videoNotFound');
+      if (meta.privacyStatus === 'private' || meta.privacyStatus === 'unlisted' || meta.embeddable === false) {
+        throw new Error('youtube:videoNotFound');
+      }
+      const existing = await env.DB!.prepare('SELECT id,payload FROM lectures WHERE youtube_video_id=? LIMIT 1')
+        .bind(videoId).first<{ id: string; payload: string }>();
+      const preview = existing ? { ...(JSON.parse(existing.payload) as Record<string, unknown>), externalPreview: meta } : {
+        youtubeVideoId: meta.id, youtubeChannelId: meta.channelId, title: meta.title, description: meta.description,
+        sheikh: '', youtubeUrl: `https://www.youtube.com/watch?v=${meta.id}`, thumbnailUrl: meta.thumbnailUrl,
+        youtubePublishedAt: meta.publishedAt, youtubeDuration: meta.duration, youtubeViewCount: meta.viewCount,
+        visibility: 'public', sourceType: 'manual', externalPreview: meta,
+      };
+      const inserted = await upsertYouTubeLecture(env, meta, 'manual');
+      counters.importedCount = inserted === 'imported' ? 1 : 0;
+      counters.updatedCount = inserted === 'updated' ? 1 : 0;
+      await finishSyncLog(env, id, counters);
+      const lecture = await env.DB!.prepare('SELECT payload,views,downloads FROM lectures WHERE youtube_video_id=? LIMIT 1')
+        .bind(videoId).first<{ payload: string; views: number; downloads: number }>();
+      return json({ ok: true, imported: inserted === 'imported', message: inserted === 'imported' ? 'تم استيراد الفيديو.' : 'الفيديو موجود وتم تحديث بيانات المصدر.',
+        preview, lecture: lecture ? parsePayload(lecture.payload, { views: lecture.views, downloads: lecture.downloads }) : preview });
+    } catch (cause) {
+      counters.errors.push(youtubeErrorMessage(String(cause).replace(/^Error: youtube:/, '')));
+      await finishSyncLog(env, id, counters, true);
+      return error(counters.errors[0], 400);
+    }
+  }
+  return null;
+}
+
 type AuthUser = {
   email: string;
   username: string | null;
@@ -317,6 +600,9 @@ export async function handleD1Api(request: Request, env: Env): Promise<Response>
   const path = url.pathname.replace(/^\/d1\/?/, '/');
   const method = request.method.toUpperCase();
 
+  const youtubeResponse = await youtubeRoutes(request, env, path, method);
+  if (youtubeResponse) return youtubeResponse;
+
   if (path === '/auth/me' && method === 'GET') {
     const user = await currentUser(request, env);
     return user ? json({ ok: true, user: safeUser(user) }) : error('لا توجد جلسة دخول.', 401);
@@ -453,7 +739,13 @@ export async function handleD1Api(request: Request, env: Env): Promise<Response>
   }
 
   if (path === '/data/lectures') {
-    if (method === 'GET') return json(await listLectures(env));
+    if (method === 'GET') {
+      const includeHidden = url.searchParams.get('includeHidden') === 'true';
+      const { results = [] } = await env.DB.prepare(`SELECT payload,views,downloads FROM lectures
+        ${includeHidden ? '' : "WHERE visibility IS NULL OR visibility!='hidden'"} ORDER BY created_at DESC`)
+        .all<{ payload: string; views: number; downloads: number }>();
+      return json(results.map((row) => parsePayload(row.payload, { views: row.views, downloads: row.downloads })));
+    }
     if (method !== 'POST') return error('الطريقة غير مدعومة.', 405);
     const user = await requireUser(request, env);
     if (isResponse(user)) return user;
@@ -484,7 +776,12 @@ export async function handleD1Api(request: Request, env: Env): Promise<Response>
     }
     const row = await env.DB.prepare(`SELECT payload,views,downloads FROM lectures WHERE id=? OR slug=? OR short_slug=? LIMIT 1`)
       .bind(identifier, identifier, identifier).first<{ payload: string; views: number; downloads: number }>();
-    if (method === 'GET') return row ? json(parsePayload(row.payload, { views: row.views, downloads: row.downloads })) : error('المادة غير موجودة.', 404);
+    if (method === 'GET') {
+      if (!row) return error('المادة غير موجودة.', 404);
+      const lecture = parsePayload<Record<string, unknown>>(row.payload, { views: row.views, downloads: row.downloads });
+      if (lecture.visibility === 'hidden' && !await currentUser(request, env)) return error('المادة غير موجودة.', 404);
+      return json(lecture);
+    }
     const user = await requireUser(request, env);
     if (isResponse(user)) return user;
     if (method === 'DELETE') {

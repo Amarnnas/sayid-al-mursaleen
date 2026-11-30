@@ -13,7 +13,7 @@ async function proxy(request: NextRequest): Promise<Response> {
     return Response.json({ ok: false, error: 'المسار غير صالح.' }, { status: 400 });
   }
   const method = request.method.toUpperCase();
-  if (!['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'].includes(method)) {
+  if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(method)) {
     return Response.json({ ok: false, error: 'طريقة الطلب غير مدعومة.' }, { status: 405 });
   }
   if (['POST', 'PUT', 'DELETE'].includes(method)) {

@@ -23,6 +23,24 @@ export interface Lecture {
   views?: number; // total views count
   downloads?: number; // total downloads count
   createdAt: number; // millisecond timestamp
+  youtubeVideoId?: string;
+  youtubeChannelId?: string;
+  youtubePublishedAt?: string;
+  youtubeDuration?: string;
+  youtubeViewCount?: number;
+  visibility?: 'public' | 'hidden';
+  sourceType?: 'manual' | 'youtube_sync' | 'legacy';
+  externalMetadata?: {
+    title?: string;
+    description?: string;
+    thumbnailUrl?: string;
+    publishedAt?: string;
+    duration?: string;
+    viewCount?: number;
+    channelId?: string;
+    privacyStatus?: string;
+    lastSyncedAt?: number;
+  };
 }
 
 export interface Announcement {

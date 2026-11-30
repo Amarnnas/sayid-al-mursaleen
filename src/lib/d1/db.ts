@@ -53,7 +53,31 @@ export const addAnnouncement = async (value: Omit<Announcement, 'id'>): Promise<
 export const updateAnnouncement = async (id: string, value: Partial<Announcement>): Promise<void> => { await d1Request(`data/announcements/${encodeURIComponent(id)}`, put(value)); };
 export const deleteAnnouncement = async (id: string): Promise<void> => { await d1Request(`data/announcements/${encodeURIComponent(id)}`, { method: 'DELETE' }); };
 
-export const getLectures = (): Promise<Lecture[]> => d1Request('data/lectures');
+export const getLectures = (includeHidden = false): Promise<Lecture[]> =>
+  d1Request(`data/lectures${includeHidden ? '?includeHidden=true' : ''}`);
+export interface YouTubeSyncSummary {
+  ok: boolean;
+  channel?: { id: string; title: string; uploadsPlaylistId: string };
+  importedCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  errors: string[];
+  lastSyncAt?: number;
+}
+export const syncYouTubeChannel = (): Promise<YouTubeSyncSummary> =>
+  d1Request('youtube/sync', post({}));
+export const importYouTubeVideo = (url: string): Promise<{
+  ok: boolean; imported: boolean; lecture: Lecture; preview: Lecture; message?: string;
+}> => d1Request('youtube/import', post({ url }));
+export const getYouTubeSyncStatus = (): Promise<{
+  channelConfigured: boolean; lastSyncAt: number | null;
+  logs: Array<{ id: string; syncType: string; startedAt: number; completedAt: number | null;
+    status: string; importedCount: number; updatedCount: number; skippedCount: number;
+    errorCount: number; errorDetails: string[] }>;
+}> => d1Request('youtube/status');
+export const setLectureVisibility = async (id: string, visibility: 'public' | 'hidden'): Promise<void> => {
+  await d1Request(`data/lectures/${encodeURIComponent(id)}`, put({ visibility }));
+};
 export const getLectureBySlugOrId = async (id: string): Promise<Lecture | null> => {
   try { return await d1Request(`data/lectures/${encodeURIComponent(id)}`); }
   catch (e) { if (e instanceof Error && e.message.includes('(404)')) return null; throw e; }
