@@ -20,15 +20,15 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const canonicalSlug = lecture.shortSlug || lecture.slug || lecture.id
 
   return {
-    title: `${lecture.title} - ${lecture.sheikh}`,
-    description: lecture.description?.slice(0, 160) || `محاضرة للشيخ ${lecture.sheikh} من مسجد سيد المرسلين`,
+    title: lecture.sheikh ? `${lecture.title} - ${lecture.sheikh}` : lecture.title,
+    description: lecture.description?.slice(0, 160) || (lecture.sheikh ? `محاضرة للشيخ ${lecture.sheikh} من مسجد سيد المرسلين` : `مادة منشورة على موقع مسجد سيد المرسلين: ${lecture.title}`),
     alternates: {
       canonical: `https://sayid-al-mursaleen.vercel.app/l/${canonicalSlug}`,
     },
 
     openGraph: {
       title: lecture.title,
-      description: lecture.description?.slice(0, 200) || `محاضرة للشيخ ${lecture.sheikh}`,
+      description: lecture.description?.slice(0, 200) || (lecture.sheikh ? `محاضرة للشيخ ${lecture.sheikh}` : `مادة منشورة على موقع مسجد سيد المرسلين: ${lecture.title}`),
       type: 'article',
       locale: 'ar_AR',
       siteName: 'مسجد سيد المرسلين',
@@ -38,7 +38,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     twitter: {
       card: 'summary_large_image',
       title: lecture.title,
-      description: lecture.description?.slice(0, 200) || `محاضرة للشيخ ${lecture.sheikh}`,
+      description: lecture.description?.slice(0, 200) || (lecture.sheikh ? `محاضرة للشيخ ${lecture.sheikh}` : `مادة منشورة على موقع مسجد سيد المرسلين: ${lecture.title}`),
       images: thumbnail ? [thumbnail] : [],
     },
   }
@@ -70,7 +70,7 @@ export default async function LecturePage({ params }: Props) {
       '@type': isVideo ? 'VideoObject' : 'AudioObject',
       name: lecture.title,
       description: lecture.description || '',
-      author: { '@type': 'Person', name: lecture.sheikh },
+      ...(lecture.sheikh?.trim() ? { author: { '@type': 'Person', name: lecture.sheikh.trim() } } : {}),
       dateCreated: new Date(lecture.createdAt).toISOString(),
       ...(isVideo ? { thumbnailUrl: videoThumbnail, contentUrl: lecture.youtubeUrl } : {}),
       ...(lecture.mp3Url ? { contentUrl: lecture.mp3Url } : {}),
