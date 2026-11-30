@@ -1,10 +1,14 @@
 import { getFileExtension } from './archiveUpload';
 
 const MAX_AUDIO_BYTES = 100 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const UPLOAD_URL_TTL_MS = 60 * 60 * 1000;
 const MIME_BY_EXTENSION: Record<string, string> = {
   mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg',
   oga: 'audio/ogg', opus: 'audio/opus', aac: 'audio/aac', flac: 'audio/flac',
+};
+const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
 };
 
 export interface R2UploadResult { key: string; url: string; }
@@ -24,11 +28,15 @@ function describeR2Response(status: number, body: string): string {
   return `رفضت خدمة التخزين الملف (رمز ${status}).`;
 }
 
-export async function uploadAudioToR2(file: File, onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<R2UploadResult> {
-  const extension = getFileExtension(file.name);
-  const contentType = MIME_BY_EXTENSION[extension];
-  if (!contentType || (file.type && !file.type.startsWith('audio/'))) throw new Error('امتداد الملف الصوتي غير مدعوم.');
-  if (file.size <= 0 || file.size > MAX_AUDIO_BYTES) throw new Error('حجم الملف يجب ألا يتجاوز 100 ميغابايت.');
+async function uploadToR2(
+  file: File,
+  contentType: string,
+  maxBytes: number,
+  sizeError: string,
+  onProgress?: (percent: number) => void,
+  signal?: AbortSignal,
+): Promise<R2UploadResult> {
+  if (file.size <= 0 || file.size > maxBytes) throw new Error(sizeError);
   const response = await fetch('/api/d1/media/upload-url', {
     method: 'POST', signal,
     credentials: 'same-origin',
@@ -64,4 +72,23 @@ export async function uploadAudioToR2(file: File, onProgress?: (percent: number)
     : '');
   if (!publicUrl) throw new Error('لم يرجع Worker رابط تشغيل الملف.');
   return { key: result.key, url: publicUrl };
+}
+
+export async function uploadAudioToR2(file: File, onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<R2UploadResult> {
+  const extension = getFileExtension(file.name);
+  const contentType = MIME_BY_EXTENSION[extension];
+  if (!contentType || (file.type && !file.type.startsWith('audio/'))) throw new Error('امتداد الملف الصوتي غير مدعوم.');
+  return uploadToR2(file, contentType, MAX_AUDIO_BYTES, 'حجم الملف يجب ألا يتجاوز 100 ميغابايت.', onProgress, signal);
+}
+
+export async function uploadAnnouncementImageToR2(
+  file: File,
+  onProgress?: (percent: number) => void,
+): Promise<R2UploadResult> {
+  const extension = getFileExtension(file.name);
+  const contentType = IMAGE_MIME_BY_EXTENSION[extension];
+  if (!contentType || (file.type && file.type !== contentType)) {
+    throw new Error('نوع الصورة غير مدعوم. المسموح: JPG وPNG وWebP.');
+  }
+  return uploadToR2(file, contentType, MAX_IMAGE_BYTES, 'يجب ألا يتجاوز حجم الصورة 10 ميغابايت.', onProgress);
 }

@@ -28,7 +28,8 @@ import {
   Compass,
   Loader2,
   AlertCircle,
-  Share2
+  Share2,
+  Play
 } from 'lucide-react'
 import Link from 'next/link'
 import AccessibilityWidget from '../../../components/AccessibilityWidget'
@@ -67,6 +68,7 @@ export default function LectureDetailClient({
   const [error, setError] = useState<string | null>(null)
   const [downloading, setDownloading] = useState(false)
   const [sharing, setSharing] = useState(false)
+  const [playbackMode, setPlaybackMode] = useState<'video' | 'audio'>('video')
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null)
   // Per-lecture playback override after an archive failure ('youtube' | 'none').
   const [sourceOverride, setSourceOverride] = useState<{ id: string; mode: 'youtube' | 'none' } | null>(null)
@@ -88,7 +90,7 @@ export default function LectureDetailClient({
   // override (set on playback error) wins for the current lecture only.
   const mediaSource: MediaSource = sourceOverride && sourceOverride.id === lecture?.id
     ? sourceOverride.mode
-    : lecture?.archiveUrl
+    : lecture?.archiveUrl && (!isAudioArchiveUrl(lecture.archiveUrl) || !getYouTubeId(lecture.youtubeUrl))
       ? 'archive'
       : lecture?.youtubeUrl
         ? 'youtube'
@@ -257,6 +259,11 @@ export default function LectureDetailClient({
   }
 
   const videoId = lecture ? getYouTubeId(lecture.youtubeUrl) : ''
+  const audioSource = lecture
+    ? lecture.r2Url || lecture.audioUrl || lecture.mp3Url ||
+      (lecture.archiveUrl && isAudioArchiveUrl(lecture.archiveUrl) ? lecture.archiveUrl : '')
+    : ''
+  const canSwitchPlaybackMode = Boolean(videoId && audioSource)
   const gen = generalSettings || {
     mosqueName: "مسجد سيد المرسلين",
     logoUrl: "/logo.png",
@@ -352,9 +359,36 @@ export default function LectureDetailClient({
           /* Left Side: Video Player & Details */
           <div className="flex-1 flex flex-col gap-6">
 
+            {canSwitchPlaybackMode && (
+              <button
+                type="button"
+                onClick={() => setPlaybackMode(mode => mode === 'video' ? 'audio' : 'video')}
+                aria-pressed={playbackMode === 'audio'}
+                className="flex w-fit items-center gap-2 self-end rounded-xl border border-emerald-600/30 bg-white px-4 py-2.5 text-sm font-bold text-emerald-700 shadow-sm transition-colors hover:bg-emerald-50 dark:bg-zinc-900 dark:text-emerald-400 dark:hover:bg-emerald-950/30"
+              >
+                {playbackMode === 'video' ? <Music className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                <span>{playbackMode === 'video' ? 'الاستماع صوتيًا' : 'مشاهدة الفيديو'}</span>
+              </button>
+            )}
+
             {/* Cinema Player Container — Archive primary with YouTube fallback */}
             <div className="relative aspect-video w-full overflow-hidden rounded-3xl bg-black shadow-xl border border-zinc-200/20 dark:border-zinc-800/40">
-              {mediaSource === 'archive' && lecture.archiveUrl ? (
+              {playbackMode === 'audio' && audioSource ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-5 bg-gradient-to-b from-zinc-900 via-zinc-950 to-black p-6">
+                  <Music className="h-12 w-12 text-emerald-500" />
+                  <p className="text-sm font-bold text-white">{lecture.title}</p>
+                  <audio
+                    key={`${lecture.id}-stored-audio`}
+                    src={audioSource}
+                    controls
+                    autoPlay
+                    preload="metadata"
+                    className="w-full max-w-md"
+                  >
+                    متصفحك لا يدعم تشغيل الصوت.
+                  </audio>
+                </div>
+              ) : mediaSource === 'archive' && lecture.archiveUrl ? (
                 isAudioArchiveUrl(lecture.archiveUrl) ? (
                   <div className="absolute inset-0 flex flex-col items-center justify-center gap-5 bg-gradient-to-b from-zinc-900 via-zinc-950 to-black p-6">
                     <Music className="w-12 h-12 text-emerald-500" />

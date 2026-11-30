@@ -10,6 +10,9 @@ const AUDIO_CONTENT_TYPES: Record<string, string> = {
   mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg',
   oga: 'audio/ogg', opus: 'audio/opus', aac: 'audio/aac', flac: 'audio/flac',
 };
+const IMAGE_CONTENT_TYPES: Record<string, string> = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
+};
 const encoder = new TextEncoder();
 
 type AuthUser = {
@@ -661,11 +664,16 @@ export async function handleD1Api(request: Request, env: Env): Promise<Response>
     const contentType = String(body.contentType || '').split(';')[0].trim().toLowerCase();
     const size = Number(body.size);
     const extension = /\.([a-z0-9]+)$/i.exec(originalFilename)?.[1]?.toLowerCase();
-    if (!extension || AUDIO_CONTENT_TYPES[extension] !== contentType) {
-      return error('يسمح برفع الملفات الصوتية المدعومة فقط.', 415);
+    const isAudio = !!extension && AUDIO_CONTENT_TYPES[extension] === contentType;
+    const isImage = !!extension && IMAGE_CONTENT_TYPES[extension] === contentType;
+    if (!isAudio && !isImage) {
+      return error('نوع الملف غير مدعوم. يسمح برفع الملفات الصوتية المدعومة وصور JPG وPNG وWebP.', 415);
     }
-    if (!Number.isFinite(size) || size <= 0 || size > 100 * 1024 * 1024) return error('حجم الملف يجب ألا يتجاوز 100 ميغابايت.', 413);
-    const key = `media/audio/${crypto.randomUUID()}.${extension}`;
+    const maxSize = isImage ? 10 * 1024 * 1024 : 100 * 1024 * 1024;
+    if (!Number.isFinite(size) || size <= 0 || size > maxSize) {
+      return error(isImage ? 'يجب ألا يتجاوز حجم الصورة 10 ميغابايت.' : 'حجم الملف يجب ألا يتجاوز 100 ميغابايت.', 413);
+    }
+    const key = `media/${isImage ? 'images' : 'audio'}/${crypto.randomUUID()}.${extension}`;
     try {
       const uploadUrl = await presignR2Put(env, key, contentType);
       const publicUrl = env.R2_PUBLIC_BASE_URL
