@@ -15,7 +15,7 @@ const cairo = localFont({
 export const metadata: Metadata = {
   metadataBase: new URL("https://sayid-al-mursaleen.vercel.app"),
   title: "مسجد سيد المرسلين - الموقع الرسمي للخطب والمواعظ ومواقيت الصلاة",
-  description: "منصة مسجد سيد المرسلين الرسمية للخطب والمحاضرات ومواقيت الصلاة والدروس الإسلامية. استمع إلى الخطب، المحاضرات، التلاوات والأنواع الإسلامية في مكان واحد.",
+  description: "منصة مسجد سيد المرسلين الرسمية للخطب والمحاضرات ومواقيت الصلاة والدروس الإسلامية. استمع إلى الخطب والمحاضرات والتلاوات والمواد الإسلامية في مكان واحد.",
   applicationName: "مسجد سيد المرسلين",
   authors: [{ name: "مسجد سيد المرسلين" }],
   creator: "مسجد سيد المرسلين",
@@ -56,10 +56,10 @@ export const metadata: Metadata = {
     title: "مسجد سيد المرسلين - الموقع الرسمي للخطب والمواعظ ومواقيت الصلاة",
     description: "منصة مسجد سيد المرسلين الرسمية للخطب والمحاضرات ومواقيت الصلاة والدروس الإسلامية.",
   url: "https://sayid-al-mursaleen.vercel.app",
-  images: [{ url: "https://sayid-al-mursaleen.vercel.app/logo.png", width: 1200, height: 630, alt: "مسجد سيد المرسلين" }],
+  images: [{ url: "https://sayid-al-mursaleen.vercel.app/logo.png", width: 932, height: 932, alt: "شعار مسجد سيد المرسلين" }],
     type: "website",
     locale: "ar_AR",
-  siteName: "مسجد سيد المرسaleن",
+    siteName: "مسجد سيد المرسلين",
   },
   twitter: {
     card: "summary_large_image",
@@ -114,11 +114,7 @@ export default function RootLayout({
                   "url": "https://sayid-al-mursaleen.vercel.app",
                   "logo": "https://sayid-al-mursaleen.vercel.app/logo.png",
                   "image": "https://sayid-al-mursaleen.vercel.app/logo.png",
-                  "telephone": "+201000000000",
-                  "address": {
-                    "@type": "PostalAddress",
-                    "addressCountry": "EG"
-                  }
+                  "sameAs": ["https://www.youtube.com/@OfficialSydAL-Mursalin"]
                 },
                 {
                   "@type": "Organization",
