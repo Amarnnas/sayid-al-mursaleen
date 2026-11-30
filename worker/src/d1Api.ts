@@ -31,10 +31,16 @@ type YouTubeMeta = {
 type SyncCounters = { importedCount: number; updatedCount: number; skippedCount: number; errors: string[] };
 
 function youtubeErrorMessage(reason: string): string {
-  if (reason === 'quotaExceeded' || reason === 'dailyLimitExceeded') return 'انتهت حصة YouTube API اليومية.';
+  if (['quotaExceeded', 'dailyLimitExceeded', 'rateLimitExceeded'].includes(reason)) return 'انتهت حصة YouTube API أو حد الطلبات. راجع الحصة في Google Cloud.';
   if (reason === 'videoNotFound') return 'الفيديو غير موجود أو غير متاح عبر API.';
-  if (reason === 'keyInvalid') return 'مفتاح YouTube API غير صالح.';
+  if (['keyInvalid', 'keyExpired', 'ipRefererBlocked', 'refererNotAllowed', 'ipAddressBlocked'].includes(reason)) {
+    return 'مفتاح YouTube API مرفوض بسبب صلاحيته أو قيوده. راجع قيود المفتاح في Google Cloud.';
+  }
+  if (reason === 'accessNotConfigured' || reason === 'youtubeApiNotActivated') {
+    return 'YouTube Data API v3 غير مفعّلة في مشروع Google Cloud المرتبط بالمفتاح.';
+  }
   if (reason === 'channelNotFound') return 'لم يتم العثور على قناة المسجد.';
+  if (reason === 'networkError') return 'تعذر على Worker الاتصال بخدمة Google. أعد المحاولة بعد قليل.';
   return 'تعذر الاتصال بخدمة YouTube. حاول لاحقاً.';
 }
 
@@ -42,12 +48,20 @@ async function youtubeGet<T>(env: Env, resource: string, params: Record<string, 
   if (!env.YOUTUBE_API_KEY) throw new Error('youtube:keyInvalid');
   const url = new URL(`https://www.googleapis.com/youtube/v3/${resource}`);
   for (const [key, value] of Object.entries({ ...params, key: env.YOUTUBE_API_KEY })) url.searchParams.set(key, value);
-  const response = await fetch(url.toString(), { signal: AbortSignal.timeout(15000) });
+  let response: Response;
+  try {
+    response = await fetch(url.toString(), { signal: AbortSignal.timeout(15000) });
+  } catch {
+    throw new Error('youtube:networkError');
+  }
   const body = await response.json().catch(() => ({})) as {
-    error?: { errors?: Array<{ reason?: string }> };
+    error?: { errors?: Array<{ reason?: string }>; status?: string };
   } & T;
   if (!response.ok) {
-    const reason = body.error?.errors?.[0]?.reason || (response.status === 404 ? 'channelNotFound' : 'unknown');
+    const reason = body.error?.errors?.[0]?.reason || body.error?.status || (response.status === 404 ? 'channelNotFound' : 'unknown');
+    // Log only the API operation and its public error classification; never log
+    // the request URL because it contains the secret API key.
+    console.error('YouTube API request rejected', { resource, status: response.status, reason });
     throw new Error(`youtube:${reason}`);
   }
   return body;
